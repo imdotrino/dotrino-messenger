@@ -49,6 +49,8 @@ onMounted(async () => {
   node.addEventListener('cc-profile-block', onBlock)
   try {
     const [identity, reputation] = await Promise.all([getIdentity(), getReputation()])
+    // Sin las dos no hay provider: el componente muestra "registro no disponible".
+    if (!identity || !reputation) return
     node.provider = createVaultProfileProvider({ identity, reputation })
   } catch (_) { /* sin provider el componente muestra "registro no disponible" */ }
 })

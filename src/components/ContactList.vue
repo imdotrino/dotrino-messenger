@@ -31,6 +31,20 @@ const items = computed(() => {
     .sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0))
 })
 
+// Mis otros aparatos con conversación (el acta dice cuáles): van aparte, sin calificación.
+const devices = computed(() => threads.ownThreads
+  .map(d => {
+    const thread = threads.threads[d.publickey] || []
+    const last = thread.length ? thread[thread.length - 1] : null
+    return {
+      ...d,
+      lastText: last ? (last.text || last.file?.name || '') : null,
+      lastTs: last?.ts || 0,
+      unread: thread.filter(e => e.dir === 'in' && !e._read).length
+    }
+  })
+  .sort((a, b) => b.lastTs - a.lastTs))
+
 /** @param {number|null} val */
 const stars = (val) => {
   if (val == null) return ''
@@ -56,7 +70,31 @@ const fmtTime = (ts) => {
 
 <template>
   <div class="list">
-    <div v-if="items.length === 0" class="empty">
+    <template v-if="devices.length">
+      <div class="section" data-testid="own-devices-title">{{ t.list.ownDevices }}</div>
+      <div
+        v-for="d in devices"
+        :key="d.publickey"
+        class="item"
+        data-testid="own-device-item"
+        :class="{ active: threads.activePubkey === d.publickey }"
+        @click="emit('select', d.publickey)"
+      >
+        <div class="avatar-wrap device" aria-hidden="true">💻</div>
+        <div class="body">
+          <div class="row1">
+            <span class="name">{{ d.nickname }}</span>
+            <span class="time">{{ fmtTime(d.lastTs) }}</span>
+          </div>
+          <div class="row2">
+            <span class="snippet">{{ d.lastText || t.list.ownDevice }}</span>
+            <span v-if="d.unread > 0" class="unread">{{ d.unread }}</span>
+          </div>
+        </div>
+      </div>
+      <div v-if="items.length" class="section">{{ t.list.contacts }}</div>
+    </template>
+    <div v-if="items.length === 0 && !devices.length" class="empty">
       {{ t.list.emptyBefore }}<br>{{ t.list.emptyPress }} <strong>+</strong> {{ t.list.emptyAfter }}
     </div>
     <div
@@ -96,6 +134,19 @@ const fmtTime = (ts) => {
 
 <style scoped>
 .list { flex: 1; overflow-y: auto; }
+.section {
+  padding: 10px 16px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.avatar-wrap.device {
+  width: 42px; height: 42px; border-radius: 50%; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 22px; background: var(--bg-3);
+}
 .empty {
   padding: 32px 24px;
   text-align: center;

@@ -151,8 +151,31 @@ export const useThreadsStore = defineStore('threads', () => {
   // pubkey -> 'incompatible' | 'unknown'. Lo que dijo su saludo (§14).
   const peerCompat = ref(/** @type {Record<string, 'incompatible'|'unknown'>} */ ({}))
 
+  // MIS OTROS APARATOS (dueño, 2026-12-04): el agente de terminal de la PC, otro navegador mío.
+  // Quién es quién lo dice el acta (@dotrino/profile/friends `ownDevices`), no la libreta: no son
+  // amigos y no hace falta solicitud. Cada uno tiene su hilo, como un contacto.
+  /** @type {import('vue').Ref<import('@dotrino/profile/friends').OwnDevice[]>} */
+  const ownDevices = ref([])
+  const refreshOwnDevices = async () => {
+    try { ownDevices.value = await friends.ownDevices() }
+    catch (e) { console.warn('[messenger] could not read my devices:', asError(e).code || '', asError(e).message) }
+  }
+  /** @param {string|null|undefined} pubkey */
+  const ownOf = (pubkey) => (pubkey && ownDevices.value.find(d => d.pub === pubkey)) || null
+  /** El aparato como lo pinta la lista y la conversación: con su nombre del acta. */
+  /** @param {import('@dotrino/profile/friends').OwnDevice} d @returns {Peer} */
+  const ownAsPeer = (d) => ({ publickey: d.pub, nickname: d.label || d.pub.slice(0, 8), own: true })
+
   const activeThread = computed(() => activePubkey.value ? (threads.value[activePubkey.value] || []) : [])
-  const activeContact = computed(() => activePubkey.value ? contacts.findByPubkey(activePubkey.value) : null)
+  const activeContact = computed(() => {
+    if (!activePubkey.value) return null
+    const c = contacts.findByPubkey(activePubkey.value)
+    if (c) return c
+    const d = ownOf(activePubkey.value)
+    return d ? ownAsPeer(d) : null
+  })
+  /** Mis aparatos con conversación, para la lista. */
+  const ownThreads = computed(() => ownDevices.value.filter(d => (threads.value[d.pub] || []).length > 0).map(ownAsPeer))
 
   // Carga inicial: pide los hilos al store remoto y, si encontramos un
   // localStorage legacy del messenger viejo, lo migramos una vez.
@@ -191,6 +214,7 @@ export const useThreadsStore = defineStore('threads', () => {
     // perdían para siempre. El guard de «remoto vacío» solo cubría el todo-o-nada.
     threads.value = mergeThreads(threads.value, next)
     saveLocalCache(threads.value)
+    refreshOwnDevices()
   }
 
   // Apend optimista en memoria + escritura asíncrona al store remoto.
@@ -258,7 +282,7 @@ export const useThreadsStore = defineStore('threads', () => {
     activePubkey.value = pubkey
     if (pubkey) {
       localStorage.setItem(ACTIVE_KEY, pubkey)
-      sendHelloTo(pubkey)
+      if (!ownOf(pubkey)) sendHelloTo(pubkey)
       markThreadRead(pubkey).catch(() => {})
       loadFiles(pubkey).catch(() => {})
     } else {
@@ -276,7 +300,10 @@ export const useThreadsStore = defineStore('threads', () => {
    * @param {object} payload
    * @param {{ quiet?: boolean, queue?: boolean }} [opts]
    */
-  const sendToContact = (pubkey, payload, opts) => friends.send(pubkey, payload, opts)
+  const sendToContact = (pubkey, payload, opts) => ownOf(pubkey)
+    // A un aparato mío: por pubkey, a su llave del acta (la cola lo guarda si está apagado).
+    ? friends.sendOwn(pubkey, payload, { quiet: !!opts?.quiet })
+    : friends.send(pubkey, payload, opts)
 
   /** What I send about myself: nickname, version and my profile card (@dotrino/profile/friends). */
   const whoAmI = async () => {
@@ -292,8 +319,7 @@ export const useThreadsStore = defineStore('threads', () => {
   const sendDM = async (pubkey, text) => {
     const trimmed = sanitizeMessage(text)
     if (!trimmed) return
-    const contact = contacts.findByPubkey(pubkey)
-    if (!contact) throw new Error('Unknown contact')
+    if (!contacts.findByPubkey(pubkey) && !ownOf(pubkey)) throw new Error('Unknown contact')
 
     /** @type {ThreadEntry} */
     const entry = { id: crypto.randomUUID(), dir: 'out', text: trimmed, ts: Date.now(), pending: true }
@@ -311,8 +337,7 @@ export const useThreadsStore = defineStore('threads', () => {
    * @returns {Promise<ThreadEntry>}
    */
   const sendFile = async (pubkey, file, caption = '') => {
-    const contact = contacts.findByPubkey(pubkey)
-    if (!contact) throw new Error('Unknown contact')
+    if (!contacts.findByPubkey(pubkey) && !ownOf(pubkey)) throw new Error('Unknown contact')
     // markRaw: los bytes no se vuelven reactivos al pasar por el outbox.
     const f = markRaw(await readFile(file))
     const text = sanitizeMessage(caption || '')
@@ -382,7 +407,10 @@ export const useThreadsStore = defineStore('threads', () => {
    * Por dónde va un contacto ahora: el mejor camino entre sus aparatos conectados.
    * @param {string} pubkey
    */
-  const routeOf = (pubkey) => friends.routeOf(pubkey)
+  const routeOf = (pubkey) => ownOf(pubkey)
+    // A mis aparatos todo va por pubkey: el proxio, o su cola si está apagado.
+    ? Promise.resolve('proxy')
+    : friends.routeOf(pubkey)
 
   /**
    * Un token que murió (la otra punta se fue) deja de usarse para escribirle.
@@ -458,6 +486,7 @@ export const useThreadsStore = defineStore('threads', () => {
    */
   const sendHelloTo = async (pubkey) => {
     try {
+      if (ownOf(pubkey)) return
       const me = await whoAmI()
       if (!me) return
       // Una cuenta sin aparatos conocidos (Dotrino antes de escribir) no tiene a quién saludar.
@@ -481,7 +510,7 @@ export const useThreadsStore = defineStore('threads', () => {
 
   /**
    * Ask someone to be a contact (their requests inbox; nobody is a contact until they accept).
-   * @param {{ token?: string|null, pubkey: string, alias?: string, card?: unknown }} o
+   * @param {{ token?: string|null, pubkey: string, alias?: string, card?: import('@dotrino/profile/friends').ProfileCard | null }} o
    */
   const sendContactRequest = ({ token, pubkey, alias, card = null }) => friends.request({ token, pubkey, alias, card })
 
@@ -500,11 +529,19 @@ export const useThreadsStore = defineStore('threads', () => {
     const r = await friends.receive(fromToken, payload, meta)
     if (!r || r.handled) return
     const who = r.who
+    // One of MY devices (the record says so, not the book): its own thread, no friendship.
+    if (who.own) {
+      if (!ownOf(who.own.pub)) ownDevices.value = [...ownDevices.value.filter(d => d.pub !== who.own?.pub), who.own]
+      const peer = ownAsPeer(who.own)
+      if (payload.type === 'DM') return handleDM(null, peer, payload, meta)
+      if (payload.type === 'DM_ACK') return handleAck(payload)
+      return
+    }
     // From here on, only contacts. A stranger's message goes nowhere — not to a chat,
     // not to the inbox.
     if (!who.contact) return
     switch (payload.type) {
-      case 'HELLO':        return handleHello(fromToken, who, payload)
+      case 'HELLO':        return handleHello(fromToken, /** @type {Who & { contact: Peer }} */ (who), payload)
       case 'DM':           return handleDM(fromToken, who.contact, payload, meta)
       case 'DM_ACK':       return handleAck(payload)
       case 'RATING_QUERY': return handleRatingQuery(who.contact, payload)
@@ -514,7 +551,7 @@ export const useThreadsStore = defineStore('threads', () => {
 
   /** Their version (§14): noted, not blocking — talking to a version that does not understand looks like silence. */
   friendHooks.onProfile = (pubkey, payload) => {
-    const mismatch = checkPeer(payload.v)
+    const mismatch = checkPeer(payload?.v)
     if (mismatch) peerCompat.value = { ...peerCompat.value, [pubkey]: mismatch }
     else if (peerCompat.value[pubkey]) {
       const { [pubkey]: _removed, ...rest } = peerCompat.value
@@ -523,15 +560,15 @@ export const useThreadsStore = defineStore('threads', () => {
   }
   /**
    * @param {string} pubkey
-   * @param {object} payload
+   * @param {import('@dotrino/profile/friends').FriendPayload} payload
    */
   const noteProfile = (pubkey, payload) => friends.noteProfile(pubkey, payload)
 
   /** A contact kept by a device key moves to its account when that device brings its card; its thread goes with it. */
   /**
    * @param {Who} who
-   * @param {object} payload
-   * @returns {Promise<Peer>}
+   * @param {import('@dotrino/profile/friends').FriendPayload} payload
+   * @returns {Promise<Peer | null>}
    */
   const upgradeToAccount = (who, payload) => friends.upgradeToAccount(who, payload)
   friendHooks.onMoved = (from, to) => moveThread(from, to)
@@ -576,8 +613,12 @@ export const useThreadsStore = defineStore('threads', () => {
    * @param {import('../types').HelloPayload} payload
    */
   const handleHello = async (fromToken, who, payload) => {
-    await noteProfile(who.contact.publickey, payload)
-    const contact = await upgradeToAccount(who, payload)
+    // Lo que llega va sin validar (types.d.ts): friends mira cada campo antes de usarlo.
+    const fp = /** @type {import('@dotrino/profile/friends').FriendPayload} */ (payload)
+    await noteProfile(who.contact.publickey, fp)
+    // Con `who.contact` puesto, friends devuelve ese contacto o el de su cuenta: null sería un fallo suyo.
+    const contact = await upgradeToAccount(who, fp)
+    if (!contact) throw new Error('friends.upgradeToAccount returned no contact for a known contact')
     /** @type {{ lastToken: string|null, nickname?: string }} */
     const patch = { lastToken: fromToken }
     if (!contact.nickname && payload.nickname) patch.nickname = sanitizeNickname(payload.nickname)
@@ -728,6 +769,7 @@ export const useThreadsStore = defineStore('threads', () => {
 
   return {
     threads, activePubkey, activeThread, activeContact, outbox, lastIncomingDM, peerCompat,
+    ownDevices, ownThreads, ownOf, refreshOwnDevices,
     files, loadFiles, routeOf, forgetToken,
     setActive, sendDM, sendFile, flushOutbox, markThreadRead,
     handleIncoming, sendHelloTo, sendContactRequest,

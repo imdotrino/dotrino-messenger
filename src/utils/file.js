@@ -24,6 +24,29 @@ export const toBase64 = (bytes) => {
 /** Lo que se pinta dentro del chat: mapa de bits. Nada de SVG, que es un documento con scripts. */
 export const INLINE_IMAGE = /^image\/(png|jpeg|gif|webp|avif|bmp)$/
 
+/**
+ * Lo que se reproduce dentro del chat (dueño, 2026-12-04: vistas previas de audio y vídeo). Un
+ * `<audio>`/`<video>` no ejecuta nada de lo que lleva el archivo; si el navegador no sabe abrir
+ * el formato, el reproductor lo dice y queda el botón de descargar.
+ */
+export const INLINE_AUDIO = /^audio\/[a-z0-9.+-]+$/
+export const INLINE_VIDEO = /^video\/[a-z0-9.+-]+$/
+
+/**
+ * Un data URI como URL de un Blob: el reproductor puede ir a cualquier punto sin tener todo el
+ * base64 en un atributo. Quien la pide la libera (`URL.revokeObjectURL`).
+ * @param {string} dataUri
+ * @returns {string}
+ */
+export function blobUrlOf (dataUri) {
+  const comma = dataUri.indexOf(',')
+  const mime = dataUri.slice(5, dataUri.indexOf(';'))
+  const bin = atob(dataUri.slice(comma + 1))
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return URL.createObjectURL(new Blob([bytes], { type: mime }))
+}
+
 // Lo que va alrededor del archivo en el mensaje (nombre, tipo, pie de foto), para comparar con
 // los topes del pilar, que se miden sobre el mensaje entero.
 const AROUND = 4096

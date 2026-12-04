@@ -21,7 +21,7 @@ const need = async () => {
   if (!id) throw Object.assign(new Error('identity vault unreachable'), { code: 'no-identity' })
   return id
 }
-const identity = new Proxy({}, {
+const identity = /** @type {import('@dotrino/profile/friends').FriendsIdentity} */ (/** @type {unknown} */ (new Proxy({}, {
   // `then` no: si no, `await identity` lo tomaría por una promesa.
   get: (_t, name) => (name === 'then' ? undefined : async (/** @type {unknown[]} */ ...args) => {
     // Se reenvía cualquier método por su nombre: su tipo no se puede comprobar por nombre.
@@ -29,7 +29,7 @@ const identity = new Proxy({}, {
     const fn = /** @type {Record<string|symbol, unknown>} */ (/** @type {unknown} */ (id))[name]
     return fn == null ? undefined : /** @type {Function} */ (fn).apply(id, args)
   }),
-})
+})))
 
 /** Lo que el messenger pone en cada momento: los stores lo rellenan al crearse. */
 /** @type {NonNullable<Parameters<typeof createFriends>[0]['hooks']>} */

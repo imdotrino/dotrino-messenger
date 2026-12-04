@@ -59,17 +59,12 @@ export interface IncomingNotice {
   request?: boolean
 }
 
-/** Un registro de la libreta (`@dotrino/profile/friends` la devuelve sin tipar): lo que lee el messenger. */
-export interface Peer {
-  publickey: string
-  nickname?: string
-  encryptionPubkey?: string
-  isContact?: boolean
-  lastSeen?: number
-  lastToken?: string
-  myRating?: { rating: number, notes?: string } | null
+/** Un registro de la libreta (`@dotrino/profile/friends`), con lo que añade el messenger. */
+export type Peer = import('@dotrino/profile/friends').Peer & {
   endorsements?: SignedRating[]
-  [k: string]: unknown
+  /** un aparato de MI cuenta (el acta lo dice), no un amigo */
+  own?: boolean
+  firstSeen?: number
 }
 
 /** Lo que dice la reputación de alguien (computeDerivedRating). */

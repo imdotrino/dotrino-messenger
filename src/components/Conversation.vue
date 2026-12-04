@@ -4,7 +4,7 @@ import { useThreadsStore } from '../stores/threadsStore'
 import { useContactsStore } from '../stores/contactsStore'
 import { t, locale } from '../i18n'
 import { useConnectionStore } from '../stores/connectionStore'
-import { INLINE_IMAGE, LIMITS, fitsRoute, humanSize, downloadFile } from '../utils/file'
+import { INLINE_IMAGE, INLINE_AUDIO, INLINE_VIDEO, LIMITS, fitsRoute, humanSize, downloadFile, blobUrlOf } from '../utils/file'
 import { asError } from '../utils/errors'
 
 /** @typedef {import('../utils/file').Route} Route */
@@ -31,8 +31,11 @@ const viewing = ref(null)
 
 
 const c = computed(() => threads.activeContact)
-const online = computed(() => c.value && contacts.isOnline(c.value.publickey))
-const rating = computed(() => c.value ? contacts.ratingFor(c.value.publickey) : null)
+// Un aparato mío (el acta lo dice): sin calificación, sin presencia y sin «sin aparatos».
+const own = computed(() => !!c.value?.own)
+const online = computed(() => c.value && !own.value && contacts.isOnline(c.value.publickey))
+const rating = computed(() => c.value && !own.value ? contacts.ratingFor(c.value.publickey) : null)
+const rate = () => { if (c.value && !own.value) emit('rate', c.value.publickey) }
 // Versión de la otra punta (§14). No bloquea nada: se enseña aquí, pegado a la
 // conversación, porque es donde la incompatibilidad se nota como «no me contesta».
 const compat = computed(() => c.value ? (threads.peerCompat[c.value.publickey] || '') : '')
@@ -40,7 +43,7 @@ const compat = computed(() => c.value ? (threads.peerCompat[c.value.publickey] |
 // a quién mandarle nada. El campo se ve, apagado, con el motivo.
 const noDevices = computed(() => {
   contacts.ratingTick
-  return !!c.value && contacts.recipientsOf(c.value.publickey).length === 0
+  return !!c.value && !own.value && contacts.recipientsOf(c.value.publickey).length === 0
 })
 
 // POR DÓNDE VA ESTE CONTACTO AHORA, y con qué tope (dueño, 2026-10-15). Se vuelve a
@@ -113,6 +116,27 @@ const onFilePicked = async (ev) => {
 
 /** @param {ThreadEntry} item */
 const isInline = (item) => INLINE_IMAGE.test(item.file?.mime || '')
+/** @param {ThreadEntry} item @returns {'audio'|'video'|null} */
+const mediaKind = (item) => INLINE_AUDIO.test(item.file?.mime || '') ? 'audio' : INLINE_VIDEO.test(item.file?.mime || '') ? 'video' : null
+
+// Las URL de los audios y vídeos de esta conversación, una por mensaje; se liberan al cambiar
+// de conversación y al salir.
+/** @type {Map<string, string>} */
+const mediaUrls = new Map()
+/** @param {ThreadEntry} item */
+const mediaSrc = (item) => {
+  const data = threads.files[item.id]
+  if (!data) return null
+  let u = mediaUrls.get(item.id)
+  if (!u) {
+    try { u = blobUrlOf(data) } catch (e) { console.warn('[messenger] could not open the media:', asError(e).message); return null }
+    mediaUrls.set(item.id, u)
+  }
+  return u
+}
+const freeMedia = () => { for (const u of mediaUrls.values()) URL.revokeObjectURL(u); mediaUrls.clear() }
+watch(() => threads.activePubkey, freeMedia)
+onUnmounted(freeMedia)
 /** @param {string} mime */
 const fileIcon = (mime) => /^image\//.test(mime) ? '🖼' : /^video\//.test(mime) ? '🎞' : /^audio\//.test(mime) ? '🎵' : /pdf$/.test(mime) ? '📕' : '📄'
 
@@ -158,7 +182,8 @@ const grouped = computed(() => {
   <div class="conv" v-if="c">
     <header class="head">
       <button class="back" @click="emit('back')" :title="t.conv.back">←</button>
-      <div class="avatar-wrap" @click="emit('rate', c.publickey)" :title="t.conv.rate">
+      <div v-if="own" class="avatar-wrap device" data-testid="own-device-avatar" aria-hidden="true">💻</div>
+      <div v-else class="avatar-wrap" @click="rate" :title="t.conv.rate">
         <img class="avatar" :src="contacts.avatarFor(c.publickey, { size: 76 })" alt="" />
         <span v-if="online" class="online-dot"></span>
       </div>
@@ -168,11 +193,14 @@ const grouped = computed(() => {
           <span
             v-if="rating && rating.value != null"
             :class="['stars', rating.source]"
-            @click="emit('rate', c.publickey)"
+            @click="rate"
             :title="rating.source === 'mine' ? t.list.ratingMine : t.list.ratingDerived"
           >{{ stars(rating.value) }}</span>
         </div>
-        <div class="sub">
+        <div v-if="own" class="sub">
+          <span class="status-text" data-testid="own-device-status">{{ t.conv.ownDevice }}</span>
+        </div>
+        <div v-else class="sub">
           <span :class="['status-text', online ? 'on' : 'off']">
             {{ online ? t.conv.online : t.conv.offline }}
           </span>
@@ -185,7 +213,7 @@ const grouped = computed(() => {
           </span>
         </div>
       </div>
-      <button class="rate-btn" data-testid="rate-contact" @click="emit('rate', c.publickey)" :title="t.conv.rate">★</button>
+      <button v-if="!own" class="rate-btn" data-testid="rate-contact" @click="rate" :title="t.conv.rate">★</button>
     </header>
 
     <div v-if="compat" class="compat-note" role="status">{{ t.conv.compat[compat] }}</div>
@@ -214,7 +242,18 @@ const grouped = computed(() => {
                     <img :src="threads.files[item.id]" :width="item.file.w || undefined" :height="item.file.h || undefined" alt="" />
                   </button>
                 </template>
-                <div v-else class="file-chip" data-testid="msg-file">
+                <template v-else-if="mediaKind(item) && mediaSrc(item)">
+                  <audio
+                    v-if="mediaKind(item) === 'audio'" class="media audio" data-testid="msg-audio"
+                    :src="mediaSrc(item) || undefined" controls preload="metadata" :aria-label="item.file.name"
+                  ></audio>
+                  <video
+                    v-else class="media video" data-testid="msg-video"
+                    :src="mediaSrc(item) || undefined" controls playsinline preload="metadata"
+                    :width="item.file.w || undefined" :height="item.file.h || undefined" :aria-label="item.file.name"
+                  ></video>
+                </template>
+                <div v-if="!isInline(item) || !threads.files[item.id]" class="file-chip" data-testid="msg-file">
                   <span class="file-icon" aria-hidden="true">{{ fileIcon(item.file.mime) }}</span>
                   <span class="file-meta">
                     <span class="file-name" data-testid="msg-file-name">{{ item.file.name }}</span>
@@ -272,6 +311,14 @@ const grouped = computed(() => {
 </template>
 
 <style scoped>
+.media { display: block; max-width: 100%; border-radius: 10px; margin-bottom: 6px; }
+.media.audio { width: min(320px, 70vw); }
+.media.video { max-height: 60vh; background: #000; }
+.avatar-wrap.device {
+  width: 38px; height: 38px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 20px; background: var(--bg-3);
+}
 .no-devices {
   margin: 0;
   padding: 10px 20px;

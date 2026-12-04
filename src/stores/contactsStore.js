@@ -92,7 +92,7 @@ export const useContactsStore = defineStore('contacts', () => {
    */
   const peerFor = (pubkey) => (peers.value, book.peer(pubkey))
   /**
-   * @param {unknown} card
+   * @param {import('@dotrino/profile/friends').ProfileCard | null | undefined} card
    * @param {string} devicePubkey
    */
   const accountFromCard = (card, devicePubkey) => book.accountFromCard(card, devicePubkey)

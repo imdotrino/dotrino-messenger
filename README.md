@@ -35,6 +35,17 @@ cd android && ./gradlew :app:testDebugUnitTest                                  
 cd ios && xcodegen generate && xcodebuild -project Messenger.xcodeproj -scheme Messenger test
 ```
 
+### Tus aparatos (PWA 0.9.0)
+
+Además de tus contactos, el messenger enseña **tus otros aparatos** (los del acta de tu cuenta, menos los servicios y la maestra de la bóveda) en la sección «Tus aparatos», un hilo por aparato y sin solicitud de amistad: el acta ya dice que son tuyos. Así una consola de tu PC te manda una vista previa al teléfono:
+
+```sh
+dotrino-terminal send --file /ruta/preview.mp4 "Así queda el corte"   # agente ≥ 0.58.0
+dotrino-terminal inbox --wait                                          # lo que contestas desde el teléfono
+```
+
+El sobre va sellado con la llave del aparato que lo manda (`@dotrino/identity/e2e` ≥ 0.140.0), y solo se acepta si esa llave es la que el acta le da a ese aparato (`@dotrino/profile/friends` ≥ 0.22.2, `who.own`). Audio y vídeo se reproducen dentro del chat (`<audio>`/`<video>`) y siguen descargándose como binario. Probado de punta a punta en `dotrino-test`: `npm run smoke:own-messages`. Las nativas todavía no lo tienen.
+
 > La **extensión de Chrome** que enseñaba el messenger encima de cualquier página vive ahora en su propio repo, [`dotrino-messenger-extension`](https://github.com/imdotrino/dotrino-messenger-extension), porque es otro producto: se instala aparte, se revisa aparte y tiene su propia promesa.
 
 ## PWA
