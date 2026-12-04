@@ -283,7 +283,7 @@ struct ConversationView: View {
             if let u = playing { MediaPlayer(url: u) { playing = nil } }
         }
         .sheet(isPresented: Binding(get: { previewing != nil }, set: { if !$0 { previewing = nil } })) {
-            if let u = previewing { FilePreview(url: u).ignoresSafeArea() }
+            if let u = previewing { FilePreview(url: u) { previewing = nil } }
         }
     }
 
@@ -394,18 +394,25 @@ struct RateSheet: View {
 /// which is the person's own choice. The file is the app's own (its media folder).
 struct FilePreview: UIViewControllerRepresentable {
     let url: URL
-    func makeCoordinator() -> Source { Source(url) }
+    let close: () -> Void
+    func makeCoordinator() -> Source { Source(url, close) }
     func makeUIViewController(context: Context) -> UINavigationController {
         let q = QLPreviewController()
         q.dataSource = context.coordinator
         q.view.accessibilityIdentifier = "file-preview"
+        // Inside a navigation controller Quick Look puts no Done of its own: this one closes it.
+        let done = UIBarButtonItem(title: t("conv.close"), style: .done, target: context.coordinator, action: #selector(Source.done))
+        done.accessibilityIdentifier = "file-preview-close"
+        q.navigationItem.leftBarButtonItem = done
         return UINavigationController(rootViewController: q)
     }
     func updateUIViewController(_ vc: UINavigationController, context: Context) {}
 
     final class Source: NSObject, QLPreviewControllerDataSource {
         let url: URL
-        init(_ url: URL) { self.url = url }
+        let close: () -> Void
+        init(_ url: URL, _ close: @escaping () -> Void) { self.url = url; self.close = close }
+        @objc func done() { close() }
         func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
         func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { url as NSURL }
     }
