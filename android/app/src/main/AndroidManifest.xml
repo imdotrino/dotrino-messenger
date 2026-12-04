@@ -34,5 +34,13 @@
             <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
         </service>
         <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="messages" />
+        <!-- A document from a chat, opened with another app when the person taps it (read-only, one file, granted per tap). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.media"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/media_paths" />
+        </provider>
     </application>
 </manifest>

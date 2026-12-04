@@ -2,6 +2,7 @@ import DotrinoNative
 import DotrinoNativeUI
 import AVKit
 import PhotosUI
+import QuickLook
 import SwiftUI
 
 /// The app: the nickname the first time; then the contacts (requests on top) and, from there,
@@ -225,6 +226,8 @@ struct ConversationView: View {
     @State private var canWrite = true
     /// The file playing (an own device's preview), full screen.
     @State private var playing: URL?
+    /// The file shown with Quick Look (an image, a document, a format the player cannot open).
+    @State private var previewing: URL?
 
     var body: some View {
         let c = m.contacts.first { $0.id == pk } ?? m.devices.first { $0.id == pk }
@@ -279,19 +282,37 @@ struct ConversationView: View {
         .fullScreenCover(isPresented: Binding(get: { playing != nil }, set: { if !$0 { playing = nil } })) {
             if let u = playing { MediaPlayer(url: u) { playing = nil } }
         }
+        .sheet(isPresented: Binding(get: { previewing != nil }, set: { if !$0 { previewing = nil } })) {
+            if let u = previewing { FilePreview(url: u).ignoresSafeArea() }
+        }
     }
 
-    /// A file that arrived: ▶ for audio/video (plays full screen), 📎 for the rest. The bytes are in
-    /// the engine's media folder, never in the thread.
+    /// A file that arrived. Audio and video the system player opens: ▶, full screen. An image: its
+    /// picture in the bubble. Anything else, and a format AVFoundation does not play (WebM): 📎, and a
+    /// tap opens it with Quick Look, which shows documents and images and, with its share button,
+    /// hands to another app what it cannot show. The bytes are in the engine's media folder, never in
+    /// the thread.
     @ViewBuilder private func mediaChip(_ md: AppModel.Media, mine: Bool) -> some View {
-        let playable = md.mime.hasPrefix("audio/") || md.mime.hasPrefix("video/")
-        let id = md.mime.hasPrefix("video/") ? "msg-video" : md.mime.hasPrefix("audio/") ? "msg-audio" : "msg-file"
-        if playable, let u = md.url {
-            Button { playing = u } label: {
-                Label(md.name, systemImage: "play.circle.fill").font(.body.bold()).foregroundColor(mine ? .white : Palette.accent)
-            }.accessibilityLabel(t("conv.play") + " " + md.name).accessibilityIdentifier(id)
+        let ext = (md.name as NSString).pathExtension.lowercased()
+        let playable = (md.mime.hasPrefix("audio/") || md.mime.hasPrefix("video/")) && !md.mime.hasSuffix("/webm") && ext != "webm"
+        let id = md.mime.hasPrefix("video/") ? "msg-video" : md.mime.hasPrefix("audio/") ? "msg-audio" : md.mime.hasPrefix("image/") ? "msg-image" : "msg-file"
+        let color = mine ? Color.white : Palette.accent
+        if let u = md.url {
+            if playable {
+                Button { playing = u } label: {
+                    Label(md.name, systemImage: "play.circle.fill").font(.body.bold()).foregroundColor(color)
+                }.accessibilityLabel(t("conv.play") + " " + md.name).accessibilityIdentifier(id)
+            } else if md.mime.hasPrefix("image/"), let img = UIImage(contentsOfFile: u.path) {
+                Button { previewing = u } label: {
+                    Image(uiImage: img).resizable().scaledToFit().frame(maxWidth: 240, maxHeight: 240).clipShape(RoundedRectangle(cornerRadius: 12))
+                }.accessibilityLabel(t("conv.open") + " " + md.name).accessibilityIdentifier(id)
+            } else {
+                Button { previewing = u } label: {
+                    Label(md.name, systemImage: "paperclip").font(.body.bold()).foregroundColor(color)
+                }.accessibilityLabel(t("conv.open") + " " + md.name).accessibilityIdentifier(id)
+            }
         } else {
-            Label(md.name, systemImage: "paperclip").font(.body.bold()).foregroundColor(mine ? .white : Palette.accent).accessibilityIdentifier(id)
+            Label(md.name, systemImage: "paperclip").font(.body.bold()).foregroundColor(color).accessibilityIdentifier(id)
         }
     }
 
@@ -365,6 +386,28 @@ struct RateSheet: View {
             for (k, v) in await m.myIndicators(pk) where values[k] != nil { values[k] = Int(v) }
             await m.askRatings(pk)
         }
+    }
+}
+
+/// Shows a file that arrived in a chat with Quick Look: documents (PDF, Word, text, CSV…) and
+/// images. What it cannot show it says so, and its share button opens the file with another app,
+/// which is the person's own choice. The file is the app's own (its media folder).
+struct FilePreview: UIViewControllerRepresentable {
+    let url: URL
+    func makeCoordinator() -> Source { Source(url) }
+    func makeUIViewController(context: Context) -> UINavigationController {
+        let q = QLPreviewController()
+        q.dataSource = context.coordinator
+        q.view.accessibilityIdentifier = "file-preview"
+        return UINavigationController(rootViewController: q)
+    }
+    func updateUIViewController(_ vc: UINavigationController, context: Context) {}
+
+    final class Source: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+        init(_ url: URL) { self.url = url }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { url as NSURL }
     }
 }
 

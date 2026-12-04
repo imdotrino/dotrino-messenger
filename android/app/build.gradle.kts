@@ -44,7 +44,7 @@ android {
         applicationId = "com.dotrino.messenger"
         minSdk = 31
         targetSdk = 36
-        versionCode = 20
+        versionCode = 21
         versionName = "0.5.2"
     }
 
@@ -84,6 +84,7 @@ android {
 dependencies {
     implementation("com.dotrino:dotrino-native")   // includeBuild de ../native/android
     implementation("com.dotrino:dotrino-webrtc")   // el camino directo (escalones 2 y 3)
+    implementation("androidx.core:core:1.15.0")    // FileProvider: abrir un documento del chat con otra app
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-messaging")
     testImplementation("junit:junit:4.13.2")

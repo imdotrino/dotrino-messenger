@@ -114,20 +114,31 @@ class Conversation(
     }
 
     /**
-     * The chip of a file: ▶ and its name for audio/video (plays in [Player]), 📎 for the rest. The
-     * bytes are in the engine's media folder, never in the thread.
+     * A file that arrived. Audio and video: ▶ and its name (plays in [Player]). An image: its
+     * picture in the bubble, full screen on a tap. Anything else: 📎 and its name, opened with
+     * another app of the phone on a tap ([Player.openWith]). The bytes are in the engine's media
+     * folder, never in the thread.
      */
     private fun mediaChip(id: String, media: kotlinx.serialization.json.JsonObject, mine: Boolean): View {
         val name = (media["name"] as? JsonPrimitive)?.content ?: ""
         val mime = (media["mime"] as? JsonPrimitive)?.content ?: ""
         val playable = mime.startsWith("audio/") || mime.startsWith("video/")
         val file = e.mediaFile(id)
+        if (mime.startsWith("image/") && file != null) {
+            val bmp = Player.thumb(file, a.px(240))
+            if (bmp != null) return android.widget.ImageView(a).apply {
+                setImageBitmap(bmp); adjustViewBounds = true; maxWidth = a.px(240); maxHeight = a.px(240)
+                tag = "msg-image"; contentDescription = t("conv.open") + " " + name
+                setPadding(0, a.px(2), 0, a.px(4))
+                setOnClickListener { Player.showImage(a, file) }
+            }
+        }
         return a.label((if (playable) "▶  " else "📎  ") + name, 15f, a.col(if (mine) R.color.m_on_accent else R.color.m_accent), bold = true).apply {
-            tag = if (mime.startsWith("video/")) "msg-video" else if (mime.startsWith("audio/")) "msg-audio" else "msg-file"
+            tag = if (mime.startsWith("video/")) "msg-video" else if (mime.startsWith("audio/")) "msg-audio" else if (mime.startsWith("image/")) "msg-image" else "msg-file"
             setPadding(0, a.px(2), 0, a.px(4))
-            if (playable && file != null) {
-                contentDescription = t("conv.play") + " " + name
-                setOnClickListener { Player.show(a, file, mime.startsWith("video/")) }
+            if (file != null) {
+                contentDescription = t(if (playable) "conv.play" else "conv.open") + " " + name
+                setOnClickListener { if (playable) Player.show(a, file, mime.startsWith("video/")) else Player.openWith(a, file, mime) }
             }
         }
     }
