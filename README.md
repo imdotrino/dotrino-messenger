@@ -44,7 +44,7 @@ dotrino-terminal send --file /ruta/preview.mp4 "Así queda el corte"   # agente 
 dotrino-terminal inbox --wait                                          # lo que contestas desde el teléfono
 ```
 
-El sobre va sellado con la llave del aparato que lo manda (`@dotrino/identity/e2e` ≥ 0.140.0), y solo se acepta si esa llave es la que el acta le da a ese aparato (`@dotrino/profile/friends` ≥ 0.22.2, `who.own`). Audio y vídeo se reproducen dentro del chat (`<audio>`/`<video>`) y siguen descargándose como binario. Probado de punta a punta en `dotrino-test`: `npm run smoke:own-messages`. Las nativas todavía no lo tienen.
+El sobre va sellado con la llave del aparato que lo manda (`@dotrino/identity/e2e` ≥ 0.140.0), y solo se acepta si esa llave es la que el acta le da a ese aparato (`@dotrino/profile/friends` ≥ 0.22.2, `who.own`). Audio y vídeo se reproducen dentro del chat (`<audio>`/`<video>`) y siguen descargándose como binario. Probado de punta a punta en `dotrino-test`: `npm run smoke:own-messages`. Las nativas (Android 19, iOS 9; siguen en 0.5.2 porque no mandan archivos) ya enseñan «Tus aparatos», contestan y reproducen el audio o vídeo que llega; el archivo se guarda en la carpeta de la app, no en el historial que va a la bóveda (`dotrino-native` ≥ 0.52.0).
 
 > La **extensión de Chrome** que enseñaba el messenger encima de cualquier página vive ahora en su propio repo, [`dotrino-messenger-extension`](https://github.com/imdotrino/dotrino-messenger-extension), porque es otro producto: se instala aparte, se revisa aparte y tiene su propia promesa.
 

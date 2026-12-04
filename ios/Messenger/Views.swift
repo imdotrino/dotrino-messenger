@@ -1,5 +1,6 @@
 import DotrinoNative
 import DotrinoNativeUI
+import AVKit
 import PhotosUI
 import SwiftUI
 
@@ -143,6 +144,14 @@ struct ContactsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     if !m.requests.isEmpty { requestsBox }
+                    // MY OTHER DEVICES (the record's): a thread each, no request involved.
+                    if !m.devices.isEmpty {
+                        Text(t("list.ownDevices")).font(.title3.bold()).foregroundColor(Palette.text).padding(.top, 8)
+                            .accessibilityIdentifier("own-devices-title")
+                        ForEach(m.devices) { c in
+                            Button { Task { await m.openConversation(c.id) } } label: { row(c) }.accessibilityIdentifier("own-device-item")
+                        }
+                    }
                     Text(t("sidebar.title")).font(.title3.bold()).foregroundColor(Palette.text).padding(.top, 8)
                     if m.contacts.isEmpty {
                         Text("\(t("list.emptyBefore")) \(t("list.emptyPress")) + \(t("list.emptyAfter"))")
@@ -194,7 +203,7 @@ struct ContactsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(c.name).bold().foregroundColor(Palette.text).lineLimit(1)
                 if c.blocked { Text(t("list.blocked")).font(.caption.bold()).foregroundColor(Palette.danger).accessibilityIdentifier("contact-blocked") }
-                Text(c.last ?? t("list.noMessages")).font(.subheadline).foregroundColor(Palette.muted).lineLimit(1)
+                Text(c.last ?? (c.own ? t("list.ownDevice") : t("list.noMessages"))).font(.subheadline).foregroundColor(Palette.muted).lineLimit(1)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 4) {
@@ -214,9 +223,12 @@ struct ConversationView: View {
     /// An account with no known device (Dotrino before it writes): nobody to send to. The
     /// composer is there, off, with the reason.
     @State private var canWrite = true
+    /// The file playing (an own device's preview), full screen.
+    @State private var playing: URL?
 
     var body: some View {
-        let c = m.contacts.first { $0.id == pk }
+        let c = m.contacts.first { $0.id == pk } ?? m.devices.first { $0.id == pk }
+        let own = c?.own == true
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button { Task { await m.openConversation(nil) } } label: { Image(systemName: "arrow.left").font(.title3) }
@@ -224,11 +236,12 @@ struct ConversationView: View {
                 Avatar(name: c?.name ?? "?", key: pk, size: 38)
                 VStack(alignment: .leading) {
                     Text(c?.name ?? String(pk.prefix(8))).bold().foregroundColor(Palette.text)
-                    Text(c?.online == true ? t("conv.online") : t("conv.offline")).font(.caption)
-                        .foregroundColor(c?.online == true ? Palette.online : Palette.muted)
+                    Text(own ? t("conv.ownDevice") : c?.online == true ? t("conv.online") : t("conv.offline")).font(.caption)
+                        .foregroundColor(c?.online == true && !own ? Palette.online : Palette.muted)
                 }
                 Spacer()
-                Button("★") { rateOpen = true }.font(.title2).foregroundColor(Palette.gold).accessibilityLabel(t("conv.rate"))
+                // One of MY devices: nothing to rate.
+                if !own { Button("★") { rateOpen = true }.font(.title2).foregroundColor(Palette.gold).accessibilityLabel(t("conv.rate")) }
             }.padding(12).background(Palette.card)
             if let mark = m.compat[pk] {
                 Text(t("conv.compat.\(mark)")).font(.footnote).foregroundColor(Palette.text).padding(10).frame(maxWidth: .infinity).background(Palette.card2)
@@ -263,14 +276,34 @@ struct ConversationView: View {
         }
         .task(id: m.messages.count) { canWrite = await m.canWrite(pk) }
         .sheet(isPresented: $rateOpen) { RateSheet(m: m, pk: pk, name: c?.name ?? "") }
+        .fullScreenCover(isPresented: Binding(get: { playing != nil }, set: { if !$0 { playing = nil } })) {
+            if let u = playing { MediaPlayer(url: u) { playing = nil } }
+        }
+    }
+
+    /// A file that arrived: ▶ for audio/video (plays full screen), 📎 for the rest. The bytes are in
+    /// the engine's media folder, never in the thread.
+    @ViewBuilder private func mediaChip(_ md: AppModel.Media, mine: Bool) -> some View {
+        let playable = md.mime.hasPrefix("audio/") || md.mime.hasPrefix("video/")
+        let id = md.mime.hasPrefix("video/") ? "msg-video" : md.mime.hasPrefix("audio/") ? "msg-audio" : "msg-file"
+        if playable, let u = md.url {
+            Button { playing = u } label: {
+                Label(md.name, systemImage: "play.circle.fill").font(.body.bold()).foregroundColor(mine ? .white : Palette.accent)
+            }.accessibilityLabel(t("conv.play") + " " + md.name).accessibilityIdentifier(id)
+        } else {
+            Label(md.name, systemImage: "paperclip").font(.body.bold()).foregroundColor(mine ? .white : Palette.accent).accessibilityIdentifier(id)
+        }
     }
 
     private func bubble(_ msg: AppModel.Message) -> some View {
         HStack {
             if msg.mine { Spacer(minLength: 48) }
             VStack(alignment: .trailing, spacing: 2) {
+                if let md = msg.media { mediaChip(md, mine: msg.mine) }
                 // Text as TEXT, never markup: what the other side wrote arrives letter by letter.
-                Text(verbatim: msg.text).foregroundColor(msg.mine ? .white : Palette.text).textSelection(.enabled)
+                if !msg.text.isEmpty || msg.media == nil {
+                    Text(verbatim: msg.text).foregroundColor(msg.mine ? .white : Palette.text).textSelection(.enabled)
+                }
                 Text(clock(msg.ts) + (msg.mine ? (msg.pending ? "  ⏱" : "  ✓") : "")).font(.caption2)
                     .foregroundColor(msg.mine ? .white.opacity(0.8) : Palette.muted)
             }
@@ -332,5 +365,28 @@ struct RateSheet: View {
             for (k, v) in await m.myIndicators(pk) where values[k] != nil { values[k] = Int(v) }
             await m.askRatings(pk)
         }
+    }
+}
+
+/// Plays an audio or video that arrived in a chat (an own device's preview, dueño 2026-12-04) with
+/// the system's player: nothing of what the file carries runs, and a format the phone cannot open
+/// shows its error there. The file is the app's own (its media folder).
+struct MediaPlayer: View {
+    let url: URL
+    let close: () -> Void
+    @State private var player: AVPlayer?
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            if let player { VideoPlayer(player: player).ignoresSafeArea().accessibilityIdentifier("player") }
+            Button(action: close) { Image(systemName: "xmark").font(.title2.bold()).foregroundColor(.white).padding(18) }
+                .accessibilityLabel(t("conv.back")).accessibilityIdentifier("player-close")
+        }
+        .onAppear {
+            // Sound even with the silent switch on: the person pressed play.
+            try? AVAudioSession.sharedInstance().setCategory(.playback)
+            let p = AVPlayer(url: url); player = p; p.play()
+        }
+        .onDisappear { player?.pause(); player = nil }
     }
 }

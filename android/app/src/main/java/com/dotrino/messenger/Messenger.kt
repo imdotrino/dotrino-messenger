@@ -100,6 +100,8 @@ object Messenger {
             SessionTransport(s), p, peers,
             MessengerThreads(store) { syncSoon(1_500) },
             kv, BuildConfig.VERSION_NAME, Reputation(p, peers),
+            // Per profile, like the store: the files another device of mine (or a friend) sent.
+            mediaDir = java.io.File(ctx.filesDir, "media/" + (p.pid ?: "default").lowercase().replace(Regex("[^a-z0-9-]"), "-")),
         )
         engineRef = e
         // YOUR NAME IS THE PROFILE'S: without a nickname of its own yet, the messenger takes the

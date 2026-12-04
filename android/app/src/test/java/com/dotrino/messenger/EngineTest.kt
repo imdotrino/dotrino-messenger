@@ -109,12 +109,12 @@ class EngineTest {
         }
     }
 
-    private class Person(net: Net, name: String, keys: SoftKeys = SoftKeys(), acta: JsonObject? = null, pinned: String = MessengerEngine.DOTRINO_ACCOUNT) {
+    private class Person(net: Net, name: String, keys: SoftKeys = SoftKeys(), acta: JsonObject? = null, pinned: String = MessengerEngine.DOTRINO_ACCOUNT, media: java.io.File? = null) {
         val phone = net.Phone(name, keys, acta)
         val kv: Kv = MemoryKv()
         val threads = MemoryThreads()
         val peers = PeerBook(PeerBook.MemoryStorage(), phone.profile)
-        val engine = MessengerEngine(phone, phone.profile, peers, threads, kv, "0.3.0", pinnedAccount = pinned).also { it.nickname = name; it.start() }
+        val engine = MessengerEngine(phone, phone.profile, peers, threads, kv, "0.3.0", pinnedAccount = pinned, mediaDir = media).also { it.nickname = name; it.start() }
         /** The contacts, without the fixed one (Dotrino). */
         suspend fun people() = engine.contacts().filterNot { engine.isPinned(it["publickey"]!!.jsonPrimitive.content) }
         val notices = CopyOnWriteArrayList<MessengerEngine.Notice>()
@@ -123,6 +123,48 @@ class EngineTest {
     }
 
     private suspend fun until(what: String, f: suspend () -> Boolean) = withTimeout(5_000) { while (!f()) delay(20) }.also { assertTrue(what, f()) }
+
+    /** A record with these devices, the vault's master and its communication key (`cn: "vault"`). */
+    private fun recordOf(vararg devices: Pair<SoftKeys, String>): JsonObject {
+        val master = SoftKeys(); val vault = SoftKeys()
+        return kotlinx.serialization.json.buildJsonObject {
+            put("members", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.buildJsonObject { put("pub", master.publickey); put("encPub", master.encPub); put("label", "") })
+                add(kotlinx.serialization.json.buildJsonObject { put("pub", vault.publickey); put("cn", "vault"); put("vault", master.publickey) })
+                devices.forEach { (k, label) -> add(kotlinx.serialization.json.buildJsonObject { put("pub", k.publickey); put("encPub", k.encPub); put("label", label) }) }
+            })
+        }
+    }
+
+    @Test fun myOtherDeviceHasAThreadSendsAFileAndGetsTheAnswer() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val record = recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa")
+        val media = java.nio.file.Files.createTempDirectory("media").toFile()
+        val phone = Person(net, "Tel", phoneKeys, record, media = media); val pc = Person(net, "PC", pcKeys, record)
+        assertEquals(listOf("PC de casa"), phone.engine.ownDevices().map { it.label })
+        // The PC (dotrino-terminal send does the same) sends a preview with a file.
+        val clip = ByteArray(3000) { (it % 251).toByte() }
+        pc.engine.friends.sendOwn(phone.pubkey, kotlinx.serialization.json.buildJsonObject {
+            put("type", "DM"); put("mid", "m-1"); put("text", "Vista previa"); put("ts", 5L)
+            put("file", kotlinx.serialization.json.buildJsonObject { put("name", "../corte.mp4"); put("mime", "video/mp4"); put("data", java.util.Base64.getEncoder().encodeToString(clip)) })
+        })
+        until("the phone keeps it in the PC's thread") { phone.engine.thread(pc.pubkey).isNotEmpty() }
+        val e = phone.engine.thread(pc.pubkey).single()
+        assertEquals("Vista previa", e["text"]!!.jsonPrimitive.content)
+        val m = e["media"] as JsonObject
+        assertEquals("corte.mp4", m["name"]!!.jsonPrimitive.content)
+        assertEquals("video/mp4", m["mime"]!!.jsonPrimitive.content)
+        assertFalse("the bytes are not in the thread", e.toString().contains(java.util.Base64.getEncoder().encodeToString(clip).take(40)))
+        assertTrue(phone.engine.mediaFile("m-1")!!.readBytes().contentEquals(clip))
+        assertEquals("Notice with the device's name", "PC de casa", phone.notices.single().fromNickname)
+        until("the PC gets the receipt") { pc.phone.got.contains("DM_ACK") }
+        assertTrue("no friendship involved", phone.people().isEmpty())
+        // The answer goes back to the PC, sealed to its record key.
+        assertTrue(phone.engine.canWrite(pc.pubkey))
+        phone.engine.sendDM(pc.pubkey, "Me gusta")
+        until("the PC gets the answer") { pc.phone.got.contains("DM") }
+        until("and the phone's entry is no longer pending") { phone.engine.thread(pc.pubkey).last()["pending"]!!.jsonPrimitive.content == "false" }
+    }
 
     @Test fun aRequestIsControlNotChatAndAcceptMakesContactsOnBothSides() = runBlocking {
         val net = Net(); val ana = Person(net, "Ana"); val beto = Person(net, "Beto")

@@ -61,11 +61,11 @@ final class EngineTests: XCTestCase {
 
     struct Person {
         let phone: Phone, engine: MessengerEngine, threads = MemoryThreads(), peers: PeerBook
-        init(_ net: Net, _ name: String, keys: SoftKeys = SoftKeys(), acta: JSON? = nil, pinned: String = MessengerEngine.dotrinoAccount) async {
+        init(_ net: Net, _ name: String, keys: SoftKeys = SoftKeys(), acta: JSON? = nil, pinned: String = MessengerEngine.dotrinoAccount, media: URL? = nil) async {
             phone = Phone(net, name, keys: keys, acta: acta)
             peers = PeerBook(storage: PeerBook.MemoryStorage(), profile: phone.profile)
             engine = MessengerEngine(transport: phone, profile: phone.profile, peers: peers,
-                                     threads: threads, kv: MemoryKv(), version: "0.3.0", pinnedAccount: pinned)
+                                     threads: threads, kv: MemoryKv(), version: "0.3.0", pinnedAccount: pinned, mediaDir: media)
             await engine.setNickname(name)
             await engine.start()
         }
@@ -77,6 +77,45 @@ final class EngineTests: XCTestCase {
     private func until(_ what: String, _ f: () async -> Bool) async {
         for _ in 0..<250 { if await f() { return }; try? await Task.sleep(nanoseconds: 20_000_000) }
         XCTFail("timed out: \(what)")
+    }
+
+    /// A record with these devices, the vault's master and its communication key (`cn: "vault"`).
+    private func recordOf(_ devices: (SoftKeys, String)...) -> JSON {
+        let master = SoftKeys(), vault = SoftKeys()
+        var members: [JSON] = [
+            .object(["pub": .string(master.publickey), "encPub": .string(master.encPub), "label": ""]),
+            .object(["pub": .string(vault.publickey), "cn": "vault", "vault": .string(master.publickey)])
+        ]
+        for (k, label) in devices { members.append(.object(["pub": .string(k.publickey), "encPub": .string(k.encPub), "label": .string(label)])) }
+        return .object(["members": .array(members)])
+    }
+
+    func testMyOtherDeviceHasAThreadSendsAFileAndGetsTheAnswer() async throws {
+        let net = Net(), phoneKeys = SoftKeys(), pcKeys = SoftKeys()
+        let record = recordOf((phoneKeys, "Teléfono"), (pcKeys, "PC de casa"))
+        let media = FileManager.default.temporaryDirectory.appendingPathComponent("media-" + UUID().uuidString)
+        let phone = await Person(net, "Tel", keys: phoneKeys, acta: record, media: media), pc = await Person(net, "PC", keys: pcKeys, acta: record)
+        let devs = await phone.engine.ownDevices()
+        XCTAssertEqual(devs.map { $0.label }, ["PC de casa"])
+        let clip = Data((0..<3000).map { UInt8($0 % 251) })
+        try await pc.engine.friends.sendOwn(phone.pubkey, ["type": "DM", "mid": "m-1", "text": "Vista previa", "ts": 5,
+                                                          "file": ["name": "../corte.mp4", "mime": "video/mp4", "data": .string(clip.base64EncodedString())]])
+        await until("the phone keeps it in the PC's thread") { await !phone.engine.thread(pc.pubkey).isEmpty }
+        let e = await phone.engine.thread(pc.pubkey)[0]
+        XCTAssertEqual(e["text"]?.string, "Vista previa")
+        XCTAssertEqual(e["media"]?["name"]?.string, "corte.mp4")
+        XCTAssertEqual(e["media"]?["mime"]?.string, "video/mp4")
+        XCTAssertNil(e["file"], "the bytes are not in the thread")
+        let url = phone.engine.mediaFile("m-1", name: "corte.mp4")
+        XCTAssertEqual(url?.pathExtension, "mp4")
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(url)), clip)
+        await until("the PC gets the receipt") { pc.phone.got.contains("DM_ACK") }
+        let people = await phone.people()
+        XCTAssertTrue(people.isEmpty, "no friendship involved")
+        let can = await phone.engine.canWrite(pc.pubkey)
+        XCTAssertTrue(can)
+        try await phone.engine.sendDM(pc.pubkey, "Me gusta")
+        await until("the PC gets the answer") { pc.phone.got.contains("DM") }
     }
 
     func testARequestIsControlNotChatAndAcceptMakesContacts() async throws {

@@ -21,8 +21,12 @@ final class AppModel: ObservableObject {
         let lastTs: Int64
         let unread: Int
         var blocked = false
+        /// One of MY devices (the record's), not a friend.
+        var own = false
     }
-    struct Message: Identifiable, Equatable { let id: String; let mine: Bool; let text: String; let ts: Int64; let pending: Bool }
+    /// A file that arrived: name, type and where the engine kept it (nil = not kept).
+    struct Media: Equatable { let name: String; let mime: String; let url: URL? }
+    struct Message: Identifiable, Equatable { let id: String; let mine: Bool; let text: String; let ts: Int64; let pending: Bool; var media: Media? = nil }
 
     @Published var problem: String?
     /// There is no profile yet: it is made or adopted HERE (no other app is needed).
@@ -32,6 +36,8 @@ final class AppModel: ObservableObject {
     @Published var code: String?
     @Published var status = "connecting"
     @Published var contacts: [Contact] = []
+    /// MY OTHER DEVICES (the record's): a thread each, above the contacts.
+    @Published var devices: [Contact] = []
     @Published var requests: [MessengerEngine.Request] = []
     @Published var open: String?
     @Published var messages: [Message] = []
@@ -109,7 +115,10 @@ final class AppModel: ObservableObject {
             }
             let threads = MessengerThreads(store) { [weak self] in Task { @MainActor in self?.syncSoon(1.5) } }
             let e = MessengerEngine(transport: s, profile: p, peers: peers, threads: threads, kv: DefaultsKv(account: account),
-                                    version: version, reputation: Reputation(profile: p, peers: peers))
+                                    version: version, reputation: Reputation(profile: p, peers: peers),
+                                    // Per profile, like the store: the files another device of mine (or a friend) sent.
+                                    mediaDir: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                                        .appendingPathComponent("media/" + account, isDirectory: true))
             await e.setHandlers(onChange: { [weak self] in Task { @MainActor in self?.refreshSoon() } },
                                 onNotice: { n in Task { @MainActor in AppModel.notify(n) } })
             _ = s.onStatus { [weak self] st in Task { @MainActor in self?.status = st.state } }
@@ -186,12 +195,29 @@ final class AppModel: ObservableObject {
                                 blocked: c["blocked"]?.bool == true))
         }
         contacts = list.sorted { $0.lastTs > $1.lastTs }
+        var mine: [Contact] = []
+        for d in await e.ownDevices() {
+            let th = await e.thread(d.pub)
+            mine.append(Contact(id: d.pub, name: d.label ?? String(d.pub.prefix(8)), online: false, last: Self.preview(th.last),
+                                lastTs: th.last?["ts"]?.int ?? 0, unread: await e.unread(d.pub), own: true))
+        }
+        devices = mine
         if let pk = open {
             messages = await e.thread(pk).map { m in
-                Message(id: m["id"]?.string ?? UUID().uuidString, mine: m["dir"]?.string == "out", text: m["text"]?.string ?? "",
-                        ts: m["ts"]?.int ?? 0, pending: m["pending"]?.bool ?? false)
+                let id = m["id"]?.string ?? UUID().uuidString
+                let media = m["media"].flatMap { md in md["name"]?.string.map { Media(name: $0, mime: md["mime"]?.string ?? "", url: e.mediaFile(id, name: $0)) } }
+                return Message(id: id, mine: m["dir"]?.string == "out", text: m["text"]?.string ?? "",
+                               ts: m["ts"]?.int ?? 0, pending: m["pending"]?.bool ?? false, media: media)
             }
         }
+    }
+
+    /// What the list shows of the last message: its text, or the name of its file.
+    private static func preview(_ m: JSON?) -> String? {
+        guard let m else { return nil }
+        let t = m["text"]?.string ?? ""
+        if !t.isEmpty { return t }
+        return m["media"]?["name"]?.string.map { "📎 " + $0 }
     }
 
     func setNickname(_ n: String) async { await engine?.setNickname(n); await refresh() }

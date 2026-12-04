@@ -39,6 +39,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -295,8 +297,14 @@ class MainActivity : Activity() {
             for (r in sent) box.add(requestRow(e, r, incoming = false), top = 10)
             col.add(box)
         }
+        // MY OTHER DEVICES (the record's): a thread each, above the contacts, no request involved.
+        val devices = e.ownDevices()
+        if (devices.isNotEmpty()) {
+            col.add(label(t("list.ownDevices"), 18f, bold = true).apply { setPadding(px(4), 0, 0, 0); tag = "own-devices-title" }, top = if (reqs.isEmpty()) 4 else 20)
+            for (d in devices) col.add(contactRow(e, buildJsonObject { put("publickey", d.pub); put("nickname", d.label ?: d.pub.take(8)) }, own = true), top = 8)
+        }
         val contacts = e.contacts().sortedByDescending { c -> e.thread(str(c, "publickey")).lastOrNull()?.let { long(it, "ts") } ?: long(c, "lastSeen") ?: 0 }
-        col.add(label(t("sidebar.title"), 18f, bold = true).apply { setPadding(px(4), 0, 0, 0) }, top = if (reqs.isEmpty()) 4 else 20)
+        col.add(label(t("sidebar.title"), 18f, bold = true).apply { setPadding(px(4), 0, 0, 0) }, top = if (reqs.isEmpty() && devices.isEmpty()) 4 else 20)
         if (contacts.isEmpty()) {
             col.add(label(t("list.emptyBefore") + " " + t("list.emptyPress") + " + " + t("list.emptyAfter"), 15f, col(R.color.m_muted)).apply { gravity = Gravity.CENTER; setPadding(px(16), px(32), px(16), px(16)) })
         }
@@ -336,13 +344,13 @@ class MainActivity : Activity() {
         setOnClickListener { run() }
     }
 
-    private fun contactRow(e: MessengerEngine, c: JsonObject): View {
+    private fun contactRow(e: MessengerEngine, c: JsonObject, own: Boolean = false): View {
         val pk = str(c, "publickey")
         val name = str(c, "nickname")?.ifEmpty { null } ?: pk.take(8)
         val last = e.thread(pk).lastOrNull()
         val unread = e.unread(pk)
         return LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; tag = "contact-item"
+            gravity = Gravity.CENTER_VERTICAL; tag = if (own) "own-device-item" else "contact-item"
             background = rounded(col(R.color.m_card), px(16)); setPadding(px(12), px(12), px(12), px(12))
             addView(FrameLayout(this@MainActivity).apply {
                 addView(avatar(name, pk))
@@ -354,7 +362,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL; setPadding(px(12), 0, px(8), 0)
                 add(label(name, 16f, bold = true).apply { isSingleLine = true })
                 if ((c["blocked"] as? JsonPrimitive)?.content == "true") add(label(t("list.blocked"), 12f, col(R.color.m_danger), bold = true).apply { tag = "contact-blocked" })
-                add(label(last?.let { str(it, "text") } ?: t("list.noMessages"), 14f, col(R.color.m_muted)).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END })
+                add(label(last?.let { l -> str(l, "text").ifEmpty { (l["media"] as? JsonObject)?.let { "📎 " + str(it, "name") } ?: "" } } ?: if (own) t("list.ownDevice") else t("list.noMessages"), 14f, col(R.color.m_muted)).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END })
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.END

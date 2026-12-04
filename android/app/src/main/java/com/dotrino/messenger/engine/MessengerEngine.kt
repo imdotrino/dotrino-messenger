@@ -48,6 +48,11 @@ class MessengerEngine(
     private val now: () -> Long = System::currentTimeMillis,
     /** The fixed contact: [DOTRINO_ACCOUNT] (another key only in tests). */
     private val pinnedAccount: String = DOTRINO_ACCOUNT,
+    /**
+     * Where the files that arrive are kept (one per message, named by its id). Not in the thread:
+     * the thread goes to the vault backup, and a video does not belong there. null = files are not kept.
+     */
+    private val mediaDir: java.io.File? = null,
 ) {
     companion object {
         const val PROTOCOL = 2
@@ -167,7 +172,7 @@ class MessengerEngine(
     suspend fun isBlocked(pubkey: String): Boolean = friends.isBlocked(pubkey)
 
     /** Whether there is any device to write to (Dotrino has none until it writes first). */
-    suspend fun canWrite(pubkey: String): Boolean = friends.recipientsOf(pubkey).isNotEmpty()
+    suspend fun canWrite(pubkey: String): Boolean = friends.ownDevice(pubkey) != null || friends.recipientsOf(pubkey).isNotEmpty()
 
     fun isOnline(pubkey: String) = friends.isOnline(pubkey)
 
@@ -187,16 +192,34 @@ class MessengerEngine(
     /** Dismiss an incoming request, or cancel one I sent. The other side is not told. */
     suspend fun dismissRequest(pubkey: String, dir: String) = friends.dismiss(pubkey, dir)
 
+    // ---------- my other devices (the record's) ----------
+
+    /**
+     * MY OTHER DEVICES: the members of the record ([Friends.ownDevices]). Each one is a thread, without
+     * any friend request: the record already says they are mine. A console of my PC writes here
+     * (`dotrino-terminal send`), and what I answer it reads with `dotrino-terminal inbox`.
+     */
+    suspend fun ownDevices(): List<Friends.OwnDevice> = friends.ownDevices()
+    suspend fun ownDevice(pubkey: String?): Friends.OwnDevice? = friends.ownDevice(pubkey)
+
+    /** The file kept for message [id] (null if none arrived, or files are not kept). */
+    fun mediaFile(id: String): java.io.File? = mediaDir?.let { java.io.File(it, safeName(id)) }?.takeIf { it.isFile }
+
+    private fun safeName(id: String) = id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+
     // ---------- sending ----------
 
-    /** Seal to a contact, to every device of their account ([Friends.send]). */
-    private suspend fun sendToContact(pubkey: String, payload: JsonObject, quiet: Boolean = false) = friends.send(pubkey, payload, quiet)
+    /** Seal to a contact, to every device of their account ([Friends.send]); to one of my devices, to its record key. */
+    private suspend fun sendToContact(pubkey: String, payload: JsonObject, quiet: Boolean = false) =
+        if (friends.ownDevice(pubkey) != null) friends.sendOwn(pubkey, payload, quiet) else friends.send(pubkey, payload, quiet)
 
     suspend fun sendDM(pubkey: String, text: String): Unit = withContext(engine) {
         val t = sanitizeMessage(text)
         if (t.isEmpty()) return@withContext
-        if (peers.get(pubkey)?.let { (it["isContact"] as? JsonPrimitive)?.content == "true" } != true) throw EngineError("not a contact", "not-contact")
-        if (friends.recipientsOf(pubkey).isEmpty()) throw EngineError("no device of this account is known yet", "no-devices")
+        if (friends.ownDevice(pubkey) == null) {
+            if (peers.get(pubkey)?.let { (it["isContact"] as? JsonPrimitive)?.content == "true" } != true) throw EngineError("not a contact", "not-contact")
+            if (friends.recipientsOf(pubkey).isEmpty()) throw EngineError("no device of this account is known yet", "no-devices")
+        }
         val entry = buildJsonObject { put("id", UUID.randomUUID().toString()); put("dir", "out"); put("text", t); put("ts", now()); put("pending", true) }
         threads.put(pubkey, entry)
         changed()
@@ -254,12 +277,20 @@ class MessengerEngine(
         // Sealed, authenticated, nobody blocked, and the friend requests: [Friends].
         val r = friends.receive(m) ?: return
         if (r.handled) return
+        // One of MY devices (the record says so): a thread of its own, no friendship involved.
+        r.who.own?.let { own ->
+            when (type) {
+                "DM" -> onDM(m, own.pub, own.label ?: own.pub.take(8))
+                "DM_ACK" -> onAck(m)
+            }
+            return
+        }
         // From here on, only contacts. A stranger's message goes nowhere.
         val c = r.who.contact ?: return
         when (type) {
             "HELLO" -> onHello(m, r.who)
-            "DM" -> onDM(m, c)
-            "DM_ACK" -> str(m.payload, "id")?.let { id -> threads.threads().forEach { pk -> update(pk, id) { e -> e + ("pending" to JsonPrimitive(false)) } } }
+            "DM" -> onDM(m, str(c, "publickey")!!, str(c, "nickname") ?: str(c, "publickey")!!.take(8))
+            "DM_ACK" -> onAck(m)
             "RATING_QUERY" -> onRatingQuery(m, c)
             "RATING_REPLY" -> onRatingReply(m)
         }
@@ -281,21 +312,44 @@ class MessengerEngine(
         changed()
     }
 
-    private suspend fun onDM(m: SealedSession.Message, c: JsonObject) {
-        val text = str(m.payload, "text") ?: return
-        val pk = str(c, "publickey")!!
+    private fun onAck(m: SealedSession.Message) {
+        str(m.payload, "id")?.let { id -> threads.threads().forEach { pk -> update(pk, id) { e -> e + ("pending" to JsonPrimitive(false)) } } }
+    }
+
+    /**
+     * A file in a DM: `{ name, mime, data }`, the bytes as base64 (dotrino-native turns the binary
+     * package into that). Kept AS IS, in [mediaDir]; the thread only gets its name, type and size.
+     */
+    private fun keepFile(mid: String, raw: JsonObject?): JsonObject? {
+        val dir = mediaDir ?: return null
+        val data = str(raw, "data") ?: return null
+        val bytes = try { java.util.Base64.getDecoder().decode(data) } catch (e: IllegalArgumentException) { onWarn("a file that is not base64 — dropped", e); return null }
+        if (bytes.isEmpty()) return null
+        val mime = str(raw, "mime")?.lowercase()?.takeIf { Regex("^[a-z0-9.+-]+/[a-z0-9.+-]+$").matches(it) } ?: "application/octet-stream"
+        val name = (str(raw, "name") ?: "").split('/', '\\').last().replace(Regex("[\\u0000-\\u001f\\u007f]"), "").trim().take(200).ifEmpty { "archivo" }
+        dir.mkdirs()
+        java.io.File(dir, safeName(mid)).writeBytes(bytes)
+        return buildJsonObject { put("name", name); put("mime", mime); put("size", bytes.size) }
+    }
+
+    private suspend fun onDM(m: SealedSession.Message, pk: String, nickname: String) {
+        val file = m.payload["file"] as? JsonObject
+        val text = str(m.payload, "text") ?: if (file != null) "" else return
         val clean = sanitizeMessage(text)
         val mid = str(m.payload, "mid") ?: UUID.randomUUID().toString()
         val ts = long(m.payload, "ts") ?: now()
         // The same message can arrive twice (offline queue + live): once is enough.
         if (threads.list(pk).none { str(it, "id") == mid }) {
+            val media = keepFile(mid, file)
+            if (clean.isEmpty() && media == null) return
             threads.put(pk, buildJsonObject {
                 put("id", mid); put("dir", "in"); put("text", clean); put("ts", ts); put("queued", m.queued)
                 m.queuedAt?.let { put("queuedAt", it) }
+                media?.let { put("media", it) }
                 if (active == pk) put("_read", true)
             })
             changed()
-            if (active != pk) onNotice(Notice("message", mid, pk, str(c, "nickname") ?: pk.take(8), clean))
+            if (active != pk) onNotice(Notice("message", mid, pk, nickname, clean.ifEmpty { str(media, "name") ?: "" }))
         }
         m.fromToken?.let { markOnline(pk, it) }
         runCatching { sendToContact(pk, buildJsonObject { put("type", "DM_ACK"); put("id", mid) }, quiet = true) }.onFailure { onWarn("ack", it) }

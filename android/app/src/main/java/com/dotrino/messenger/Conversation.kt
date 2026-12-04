@@ -19,7 +19,9 @@ class Conversation(
 ) {
     suspend fun build(): View {
         val contact = e.contacts().firstOrNull { str(it, "publickey") == pk }
-        val name = str(contact, "nickname").ifEmpty { pk.take(8) }
+        // One of MY devices (the record's): its name is the record's label, and there is nothing to rate.
+        val own = e.ownDevice(pk)
+        val name = (own?.label ?: str(contact, "nickname")).ifEmpty { pk.take(8) }
         val online = e.isOnline(pk)
         // An account with no known device (Dotrino before it writes): nobody to send to. The
         // composer is there, off, with the reason.
@@ -34,9 +36,9 @@ class Conversation(
             addView(LinearLayout(a).apply {
                 orientation = LinearLayout.VERTICAL; setPadding(a.px(10), 0, 0, 0)
                 add(a.label(name, 16f, bold = true).apply { isSingleLine = true })
-                add(a.label(if (online) t("conv.online") else t("conv.offline"), 12f, a.col(if (online) R.color.m_online else R.color.m_muted)).apply { isSingleLine = true })
+                add(a.label(if (own != null) t("conv.ownDevice") else if (online) t("conv.online") else t("conv.offline"), 12f, a.col(if (online && own == null) R.color.m_online else R.color.m_muted)).apply { isSingleLine = true })
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(a.label("★", 22f, a.col(R.color.m_gold)).apply { setPadding(a.px(10), a.px(4), a.px(6), a.px(4)); contentDescription = t("conv.rate"); tag = "rate"; setOnClickListener { onRate(pk) } })
+            if (own == null) addView(a.label("★", 22f, a.col(R.color.m_gold)).apply { setPadding(a.px(10), a.px(4), a.px(6), a.px(4)); contentDescription = t("conv.rate"); tag = "rate"; setOnClickListener { onRate(pk) } })
         })
 
         // Version notice (§14): shown, never blocking.
@@ -91,6 +93,8 @@ class Conversation(
         val text = (m["text"] as? JsonPrimitive)?.content ?: ""
         val ts = (m["ts"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0
         val pending = (m["pending"] as? JsonPrimitive)?.content == "true"
+        val id = (m["id"] as? JsonPrimitive)?.content ?: ""
+        val media = m["media"] as? kotlinx.serialization.json.JsonObject
         return LinearLayout(a).apply {
             gravity = if (mine) Gravity.END else Gravity.START
             addView(LinearLayout(a).apply {
@@ -98,12 +102,33 @@ class Conversation(
                 tag = if (mine) "msg-out" else "msg-in"
                 background = rounded(a.col(if (mine) R.color.m_accent else R.color.m_card), a.px(18), if (mine) 0 else a.px(1), a.col(R.color.m_line))
                 setPadding(a.px(14), a.px(9), a.px(14), a.px(7))
+                // A file that arrived: audio and video play here, anything else is named.
+                if (media != null) add(mediaChip(id, media, mine))
                 // Text as TEXT, never markup: what the other side wrote arrives letter by letter.
-                add(a.label(text, 15.5f, a.col(if (mine) R.color.m_on_accent else R.color.m_text)).apply { setTextIsSelectable(true) })
+                if (text.isNotEmpty() || media == null) add(a.label(text, 15.5f, a.col(if (mine) R.color.m_on_accent else R.color.m_text)).apply { setTextIsSelectable(true) })
                 add(a.label(a.clock(ts) + if (mine) (if (pending) "  ⏱" else "  ✓") else "", 11f, if (mine) 0xCCFFFFFF.toInt() else a.col(R.color.m_muted)).apply { gravity = Gravity.END }, top = 2)
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 if (mine) leftMargin = a.px(48) else rightMargin = a.px(48)
             })
+        }
+    }
+
+    /**
+     * The chip of a file: ▶ and its name for audio/video (plays in [Player]), 📎 for the rest. The
+     * bytes are in the engine's media folder, never in the thread.
+     */
+    private fun mediaChip(id: String, media: kotlinx.serialization.json.JsonObject, mine: Boolean): View {
+        val name = (media["name"] as? JsonPrimitive)?.content ?: ""
+        val mime = (media["mime"] as? JsonPrimitive)?.content ?: ""
+        val playable = mime.startsWith("audio/") || mime.startsWith("video/")
+        val file = e.mediaFile(id)
+        return a.label((if (playable) "▶  " else "📎  ") + name, 15f, a.col(if (mine) R.color.m_on_accent else R.color.m_accent), bold = true).apply {
+            tag = if (mime.startsWith("video/")) "msg-video" else if (mime.startsWith("audio/")) "msg-audio" else "msg-file"
+            setPadding(0, a.px(2), 0, a.px(4))
+            if (playable && file != null) {
+                contentDescription = t("conv.play") + " " + name
+                setOnClickListener { Player.show(a, file, mime.startsWith("video/")) }
+            }
         }
     }
 }

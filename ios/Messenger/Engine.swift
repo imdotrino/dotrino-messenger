@@ -74,6 +74,9 @@ actor MessengerEngine {
     private let threads: Threads
     private let kv: Kv
     private let reputation: Reputation?
+    /// Where the files that arrive are kept (one per message, named by its id). Not in the thread: the
+    /// thread goes to the vault backup, and a video does not belong there. nil = files are not kept.
+    nonisolated let mediaDir: URL?
     /// The friends of the ecosystem: the inbox, the code and the sending live there.
     nonisolated let friends: Friends
     nonisolated let mine: Compat.Declaration
@@ -89,8 +92,9 @@ actor MessengerEngine {
     private var onChange: @Sendable () -> Void = {}
     private var onNotice: @Sendable (Notice) -> Void = { _ in }
 
-    init(transport: Transport, profile: Profile, peers: PeerBook, threads: Threads, kv: Kv, version: String, reputation: Reputation? = nil, pinnedAccount: String = MessengerEngine.dotrinoAccount) {
+    init(transport: Transport, profile: Profile, peers: PeerBook, threads: Threads, kv: Kv, version: String, reputation: Reputation? = nil, pinnedAccount: String = MessengerEngine.dotrinoAccount, mediaDir: URL? = nil) {
         self.transport = transport; self.peers = peers; self.threads = threads; self.kv = kv; self.reputation = reputation
+        self.mediaDir = mediaDir
         self.pinnedAccount = pinnedAccount
         let mine = Compat.declare(product: "messenger", version: version, protocolVersion: Self.protocolVersion)
         self.mine = mine
@@ -161,7 +165,34 @@ actor MessengerEngine {
     }
     func isBlocked(_ pk: String) async -> Bool { await friends.isBlocked(pk) }
     /// Whether there is any device to write to (Dotrino has none until it writes first).
-    func canWrite(_ pk: String) async -> Bool { await !friends.recipientsOf(pk).isEmpty }
+    func canWrite(_ pk: String) async -> Bool {
+        if await friends.ownDevice(pk) != nil { return true }
+        return await !friends.recipientsOf(pk).isEmpty
+    }
+
+    // MARK: my other devices (the record's)
+
+    /// MY OTHER DEVICES: the members of the record (`Friends.ownDevices`). Each one is a thread, with no
+    /// friend request: the record already says they are mine. A console of my PC writes here
+    /// (`dotrino-terminal send`), and what I answer it reads with `dotrino-terminal inbox`.
+    func ownDevices() async -> [Friends.OwnDevice] { await friends.ownDevices() }
+    func ownDevice(_ pk: String?) async -> Friends.OwnDevice? { await friends.ownDevice(pk) }
+
+    /// The file kept for message `id` (nil if none arrived, or files are not kept). It keeps the
+    /// extension of its `name`: the system player tells the format of a local file by it.
+    nonisolated func mediaFile(_ id: String, name: String) -> URL? {
+        guard let dir = mediaDir else { return nil }
+        let u = dir.appendingPathComponent(Self.fileName(id, name))
+        return FileManager.default.fileExists(atPath: u.path) ? u : nil
+    }
+    nonisolated static func fileName(_ id: String, _ name: String) -> String {
+        let ext = (name as NSString).pathExtension.lowercased()
+        let ok = !ext.isEmpty && ext.count <= 8 && ext.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) && $0.isASCII }
+        return safeName(id) + (ok ? "." + ext : "")
+    }
+    nonisolated static func safeName(_ id: String) -> String {
+        String(String(id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0) ? Character($0) : "_" }).prefix(80))
+    }
     func isOnline(_ pk: String) async -> Bool { await friends.isOnline(pk) }
     func thread(_ pk: String) -> [JSON] { threads.list(pk).sorted { ($0["ts"]?.int ?? 0) < ($1["ts"]?.int ?? 0) } }
     func unread(_ pk: String) -> Int { threads.list(pk).filter { $0["dir"]?.string == "in" && $0["_read"]?.bool != true }.count }
@@ -179,15 +210,19 @@ actor MessengerEngine {
 
     // MARK: sending
 
+    /// To a contact, to every device of their account; to one of my devices, to its record key.
     private func sendToContact(_ pubkey: String, _ payload: JSON, quiet: Bool = false) async throws {
+        if await friends.ownDevice(pubkey) != nil { try await friends.sendOwn(pubkey, payload, quiet: quiet); return }
         try await friends.send(pubkey, payload, quiet: quiet)
     }
 
     func sendDM(_ pubkey: String, _ text: String) async throws {
         let t = Self.sanitizeMessage(text)
         if t.isEmpty { return }
-        guard (try? peers.get(pubkey))?["isContact"]?.bool == true else { throw EngineError(description: "not a contact", code: "not-contact") }
-        if await friends.recipientsOf(pubkey).isEmpty { throw EngineError(description: "no device of this account is known yet", code: "no-devices") }
+        if await friends.ownDevice(pubkey) == nil {
+            guard (try? peers.get(pubkey))?["isContact"]?.bool == true else { throw EngineError(description: "not a contact", code: "not-contact") }
+            if await friends.recipientsOf(pubkey).isEmpty { throw EngineError(description: "no device of this account is known yet", code: "no-devices") }
+        }
         let id = UUID().uuidString.lowercased(), ts = nowMs()
         threads.put(pubkey, ["id": .string(id), "dir": "out", "text": .string(t), "ts": .int(ts), "pending": true])
         onChange()
@@ -236,11 +271,20 @@ actor MessengerEngine {
     private func handle(_ m: SealedSession.Message) async {
         // Sealed, authenticated, not blocked, and the friend requests: `Friends`.
         guard let r = await friends.receive(m), !r.handled else { return }
-        guard let c = r.who.contact else { return }   // a stranger's message goes nowhere
+        // One of MY devices (the record says so): a thread of its own, no friendship involved.
+        if let own = r.who.own {
+            switch m.payload["type"]?.string {
+            case "DM": await onDM(m, own.pub, own.label ?? String(own.pub.prefix(8)))
+            case "DM_ACK": onAck(m)
+            default: break
+            }
+            return
+        }
+        guard let c = r.who.contact, let cpk = c["publickey"]?.string else { return }   // a stranger's message goes nowhere
         switch m.payload["type"]?.string {
         case "HELLO": await onHello(m, r.who)
-        case "DM": await onDM(m, c)
-        case "DM_ACK": if let id = m.payload["id"]?.string { for pk in threads.threads() { update(pk, id) { $0["pending"] = false } } }
+        case "DM": await onDM(m, cpk, c["nickname"]?.string ?? String(cpk.prefix(8)))
+        case "DM_ACK": onAck(m)
         case "RATING_QUERY": await onRatingQuery(m, c)
         case "RATING_REPLY": onRatingReply(m)
         default: break
@@ -274,18 +318,43 @@ actor MessengerEngine {
         onChange()
     }
 
-    private func onDM(_ m: SealedSession.Message, _ c: JSON) async {
-        guard let text = m.payload["text"]?.string, let pk = c["publickey"]?.string else { return }
+    private func onAck(_ m: SealedSession.Message) {
+        if let id = m.payload["id"]?.string { for pk in threads.threads() { update(pk, id) { $0["pending"] = false } } }
+    }
+
+    /// A file in a DM: `{ name, mime, data }`, the bytes as base64 (dotrino-native turns the binary
+    /// package into that). Kept AS IS, in `mediaDir`; the thread only gets its name, type and size.
+    private func keepFile(_ mid: String, _ raw: JSON?) -> JSON? {
+        guard let dir = mediaDir, let b64 = raw?["data"]?.string else { return nil }
+        guard let bytes = Data(base64Encoded: b64), !bytes.isEmpty else { print("messenger: a file that is not base64: dropped"); return nil }
+        var mime = (raw?["mime"]?.string ?? "").lowercased()
+        if mime.range(of: "^[a-z0-9.+-]+/[a-z0-9.+-]+$", options: .regularExpression) == nil { mime = "application/octet-stream" }
+        let base = (raw?["name"]?.string ?? "").split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        let clean = String(base.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7f }.map(Character.init)).trimmingCharacters(in: .whitespaces)
+        let name = clean.isEmpty ? "archivo" : String(clean.prefix(200))
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try bytes.write(to: dir.appendingPathComponent(Self.fileName(mid, name)), options: [.atomic, .completeFileProtection])
+        } catch { print("messenger: could not keep a file: \(error)"); return nil }
+        return ["name": .string(name), "mime": .string(mime), "size": .int(Int64(bytes.count))]
+    }
+
+    private func onDM(_ m: SealedSession.Message, _ pk: String, _ nickname: String) async {
+        let file = m.payload["file"]
+        guard let text = m.payload["text"]?.string ?? (file?.object != nil ? "" : nil) else { return }
         let clean = Self.sanitizeMessage(text)
         let mid = m.payload["mid"]?.string ?? UUID().uuidString.lowercased()
         let ts = m.payload["ts"]?.int ?? nowMs()
         if !threads.list(pk).contains(where: { $0["id"]?.string == mid }) {
+            let media = keepFile(mid, file)
+            if clean.isEmpty && media == nil { return }
             var e: [String: JSON] = ["id": .string(mid), "dir": "in", "text": .string(clean), "ts": .int(ts), "queued": .bool(m.queued)]
             if let q = m.queuedAt { e["queuedAt"] = .int(q) }
+            if let media { e["media"] = media }
             if active == pk { e["_read"] = true }
             threads.put(pk, .object(e))
             onChange()
-            if active != pk { onNotice(Notice(kind: "message", id: mid, fromPubkey: pk, fromNickname: c["nickname"]?.string ?? String(pk.prefix(8)), text: clean)) }
+            if active != pk { onNotice(Notice(kind: "message", id: mid, fromPubkey: pk, fromNickname: nickname, text: clean.isEmpty ? (media?["name"]?.string ?? "") : clean)) }
         }
         if let t = m.fromToken { await friends.markOnline(pk, t) }
         try? await sendToContact(pk, ["type": "DM_ACK", "id": .string(mid)], quiet: true)
