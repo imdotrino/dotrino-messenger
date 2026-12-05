@@ -144,8 +144,25 @@ const scrollDown = () => nextTick(() => {
   if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
 })
 
-watch(() => threads.activeThread.length, scrollDown)
-watch(() => threads.activePubkey, (pk) => { if (pk) threads.loadFiles(pk); scrollDown() }, { immediate: true })
+/**
+ * Al abrir una conversación, el scroll empieza en el primer mensaje sin leer; si estaba todo leído,
+ * en el último (dueño, 2026-12-04).
+ */
+const scrollToStart = () => nextTick(() => {
+  const box = scroller.value
+  if (!box) return
+  const el = threads.firstUnreadId ? box.querySelector('.new-sep') : null
+  if (!el) { box.scrollTop = box.scrollHeight; return }
+  box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 8
+})
+
+watch(() => threads.activeThread.length, (n, before) => { if (n > (before || 0)) scrollDown() })
+watch(() => threads.activePubkey, (pk) => {
+  if (!pk) return
+  scrollToStart()
+  // Los audios y vídeos cambian de alto al cargar: se vuelve a colocar con ellos ya puestos.
+  threads.loadFiles(pk).then(() => { if (threads.activePubkey === pk) scrollToStart() }).catch(() => {})
+}, { immediate: true })
 
 // Los separadores de día son texto visible: siguen el idioma de la app.
 /** @param {number} ts */
@@ -162,7 +179,7 @@ const fmtDay = (ts) => {
 
 // Group messages by day for the separators.
 const grouped = computed(() => {
-  /** @type {Array<{ kind: 'sep', ts: number, key: string } | ({ kind: 'msg', key?: undefined } & ThreadEntry)>} */
+  /** @type {Array<{ kind: 'sep', ts: number, key: string } | { kind: 'new', key: string } | ({ kind: 'msg', key?: undefined } & ThreadEntry)>} */
   const out = []
   /** @type {string|null} */
   let lastDay = null
@@ -172,6 +189,8 @@ const grouped = computed(() => {
       out.push({ kind: 'sep', ts: m.ts, key: 'sep-' + day })
       lastDay = day
     }
+    // El separador «Nuevos», delante del primero que estaba sin leer al abrir.
+    if (m.id === threads.firstUnreadId) out.push({ kind: 'new', key: 'new' })
     out.push({ kind: 'msg', ...m })
   }
   return out
@@ -226,11 +245,14 @@ const grouped = computed(() => {
         </div>
       </div>
       <template v-else>
-        <div v-for="item in grouped" :key="item.kind === 'sep' ? item.key : item.id">
+        <div v-for="item in grouped" :key="item.kind === 'msg' ? item.id : item.key">
           <div v-if="item.kind === 'sep'" class="day-sep">
             <span>{{ fmtDay(item.ts) }}</span>
           </div>
-          <div v-else :class="['msg', item.dir]" :data-testid="'msg-' + item.dir">
+          <div v-else-if="item.kind === 'new'" class="new-sep" data-testid="new-sep">
+            <span>{{ t.conv.newMessages }}</span>
+          </div>
+          <div v-else :class="['msg', item.dir]" :data-testid="'msg-' + item.dir" :data-mid="item.id">
             <div class="bubble">
               <template v-if="item.file">
                 <template v-if="isInline(item) && threads.files[item.id]">
@@ -432,6 +454,14 @@ const grouped = computed(() => {
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
+
+.new-sep {
+  display: flex; align-items: center; gap: 10px;
+  margin: 16px 0 8px;
+  color: var(--dt-accent);
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;
+}
+.new-sep::before, .new-sep::after { content: ''; flex: 1; border-top: 1px solid var(--dt-accent); }
 
 .msg { display: flex; }
 .msg.out { justify-content: flex-end; }

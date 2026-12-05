@@ -228,6 +228,8 @@ struct ConversationView: View {
     @State private var playing: URL?
     /// The file shown with Quick Look (an image, a document, a format the player cannot open).
     @State private var previewing: URL?
+    /// The scroll already went to the «New» separator once: from then on it follows the last message.
+    @State private var placed = false
 
     var body: some View {
         let c = m.contacts.first { $0.id == pk } ?? m.devices.first { $0.id == pk }
@@ -256,9 +258,14 @@ struct ConversationView: View {
                             Text(t("conv.emptyBig")).font(.headline).padding(.top, 40)
                             Text(t("conv.emptySmall")).foregroundColor(Palette.muted)
                         }
-                        ForEach(m.messages) { msg in bubble(msg).id(msg.id) }
+                        ForEach(m.messages) { msg in
+                            if msg.id == m.firstUnread { newSeparator.id("new-sep") }
+                            bubble(msg).id(msg.id)
+                        }
                     }.padding(12)
-                }.onChange(of: m.messages.count) { _ in if let last = m.messages.last { proxy.scrollTo(last.id, anchor: .bottom) } }
+                }
+                .onAppear { place(proxy) }
+                .onChange(of: m.messages.count) { _ in place(proxy) }
             }
             if let error { Text(error).font(.footnote).foregroundColor(Palette.danger).padding(.horizontal) }
             if !canWrite {
@@ -314,6 +321,28 @@ struct ConversationView: View {
         } else {
             Label(md.name, systemImage: "paperclip").font(.body.bold()).foregroundColor(color).accessibilityIdentifier(id)
         }
+    }
+
+    /// It opens at the first unread («New»); with everything read, or once something arrives, at the last.
+    private func place(_ proxy: ScrollViewProxy) {
+        guard !m.messages.isEmpty else { return }
+        if !placed, m.firstUnread != nil, m.messages.contains(where: { $0.id == m.firstUnread }) {
+            placed = true
+            DispatchQueue.main.async { proxy.scrollTo("new-sep", anchor: .top) }
+        } else if let last = m.messages.last {
+            // Still waiting for the thread with the unread one (the list can be the one before): not placed yet.
+            if m.firstUnread == nil || placed { placed = true }
+            DispatchQueue.main.async { proxy.scrollTo(last.id, anchor: .bottom) }
+        }
+    }
+
+    /// «New»: a line with the word, before the first message that was unread.
+    private var newSeparator: some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(Palette.accent).frame(height: 1)
+            Text(t("conv.newMessages").uppercased()).font(.caption2.bold()).foregroundColor(Palette.accent).fixedSize()
+            Rectangle().fill(Palette.accent).frame(height: 1)
+        }.padding(.vertical, 8).accessibilityIdentifier("new-sep")
     }
 
     private func bubble(_ msg: AppModel.Message) -> some View {

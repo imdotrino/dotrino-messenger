@@ -41,6 +41,9 @@ final class AppModel: ObservableObject {
     @Published var requests: [MessengerEngine.Request] = []
     @Published var open: String?
     @Published var messages: [Message] = []
+    /// The first message that was unread when the conversation opened: the «New» separator goes
+    /// before it and the scroll starts there (owner, 2026-12-04). Nil when everything was read.
+    @Published var firstUnread: String?
     @Published var compat: [String: String] = [:]
     @Published var profileKey: String?
     /// The profile as the web topbar shows it: its name and its avatar (photo or identicon).
@@ -223,6 +226,10 @@ final class AppModel: ObservableObject {
     func setNickname(_ n: String) async { await engine?.setNickname(n); await refresh() }
 
     func openConversation(_ pk: String?) async {
+        // Noted BEFORE marking it read.
+        if let pk, let e = engine {
+            firstUnread = await e.thread(pk).first { $0["dir"]?.string == "in" && $0["_read"]?.bool != true }?["id"]?.string
+        } else { firstUnread = nil }
         open = pk
         await engine?.setActive(pk)
         if let pk { await engine?.markRead(pk); await engine?.sendHello(to: pk) }

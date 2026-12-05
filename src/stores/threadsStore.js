@@ -166,6 +166,13 @@ export const useThreadsStore = defineStore('threads', () => {
   /** @param {import('@dotrino/profile/friends').OwnDevice} d @returns {Peer} */
   const ownAsPeer = (d) => ({ publickey: d.pub, nickname: d.label || d.pub.slice(0, 8), own: true })
 
+  /**
+   * El primer mensaje que estaba sin leer al abrir la conversación activa: ahí empieza el scroll
+   * (dueño, 2026-12-04). Se apunta ANTES de marcar el hilo como leído; null si no había ninguno, y
+   * entonces la conversación abre en el último.
+   * @type {import('vue').Ref<string|null>}
+   */
+  const firstUnreadId = ref(null)
   const activeThread = computed(() => activePubkey.value ? (threads.value[activePubkey.value] || []) : [])
   const activeContact = computed(() => {
     if (!activePubkey.value) return null
@@ -279,6 +286,7 @@ export const useThreadsStore = defineStore('threads', () => {
 
   /** @param {string|null} pubkey */
   const setActive = (pubkey) => {
+    firstUnreadId.value = pubkey ? (threads.value[pubkey] || []).find(e => e.dir === 'in' && !e._read)?.id || null : null
     activePubkey.value = pubkey
     if (pubkey) {
       localStorage.setItem(ACTIVE_KEY, pubkey)
@@ -768,7 +776,7 @@ export const useThreadsStore = defineStore('threads', () => {
   const dismissRequest = (pubkey, dir = 'in') => friends.dismiss(pubkey, dir)
 
   return {
-    threads, activePubkey, activeThread, activeContact, outbox, lastIncomingDM, peerCompat,
+    threads, activePubkey, activeThread, firstUnreadId, activeContact, outbox, lastIncomingDM, peerCompat,
     ownDevices, ownThreads, ownOf, refreshOwnDevices,
     files, loadFiles, routeOf, forgetToken,
     setActive, sendDM, sendFile, flushOutbox, markThreadRead,

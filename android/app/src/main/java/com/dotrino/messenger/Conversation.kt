@@ -16,6 +16,10 @@ class Conversation(
     private val pk: String,
     private val onBack: () -> Unit,
     private val onRate: (String) -> Unit,
+    /** The first message that was unread when it opened: the «New» separator goes before it, and the scroll starts there. */
+    private val firstUnread: String? = null,
+    /** How many messages there were when it opened: once more arrive, the scroll follows the last one. */
+    private val openedSize: Int = 0,
 ) {
     suspend fun build(): View {
         val contact = e.contacts().firstOrNull { str(it, "publickey") == pk }
@@ -54,10 +58,17 @@ class Conversation(
             list.add(a.label(t("conv.emptyBig"), 18f, bold = true).apply { gravity = Gravity.CENTER }, top = 40)
             list.add(a.label(t("conv.emptySmall"), 15f, a.col(R.color.m_muted)).apply { gravity = Gravity.CENTER }, top = 6)
         }
-        for (m in thread) list.add(bubble(m.toMap().mapValues { it.value }), top = 6)
+        var newSep: View? = null
+        for (m in thread) {
+            if (firstUnread != null && str(m, "id") == firstUnread) newSep = newSeparator().also { list.add(it, top = 14) }
+            list.add(bubble(m.toMap().mapValues { it.value }), top = 6)
+        }
         val scroll = ScrollView(a).apply { addView(list); isFillViewport = true }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        // It opens at the first unread; with everything read, or once something new arrives, at the last.
+        val sep = newSep
+        if (sep != null && thread.size == openedSize) scroll.post { scroll.scrollTo(0, (sep.top - a.px(8)).coerceAtLeast(0)) }
+        else scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
 
         val input = a.field(t("conv.placeholder"), single = false).apply {
             tag = "composer-input"; maxLines = 5; imeOptions = EditorInfo.IME_ACTION_SEND
@@ -86,6 +97,15 @@ class Conversation(
             addView(send, LinearLayout.LayoutParams(a.px(46), a.px(46)).apply { leftMargin = a.px(8) })
         })
         return root
+    }
+
+    /** «New»: a line with the word, before the first message that was unread. */
+    private fun newSeparator(): View = LinearLayout(a).apply {
+        gravity = Gravity.CENTER_VERTICAL; tag = "new-sep"
+        val line = { View(a).apply { setBackgroundColor(a.col(R.color.m_accent)) } }
+        addView(line(), LinearLayout.LayoutParams(0, a.px(1), 1f))
+        addView(a.label(t("conv.newMessages").uppercase(), 11f, a.col(R.color.m_accent), bold = true).apply { setPadding(a.px(10), 0, a.px(10), 0) })
+        addView(line(), LinearLayout.LayoutParams(0, a.px(1), 1f))
     }
 
     private fun bubble(m: Map<String, kotlinx.serialization.json.JsonElement>): View {
