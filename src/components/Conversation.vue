@@ -189,6 +189,18 @@ const scrollDown = () => nextTick(() => {
  * Al abrir una conversación, el scroll empieza en el primer mensaje sin leer; si estaba todo leído,
  * en el último (dueño, 2026-12-04).
  */
+// COLOCADO HASTA QUE EL USUARIO MUEVA EL SCROLL (dueño, 2026-12-05: «al refrescar sigue sin
+// scrolear hasta el fondo»). Al refrescar el hilo llega a tandas (almacén, luego la bóveda) y las
+// fotos cambian de alto al decodificarse: un solo colocado al abrir queda corto. Mientras el
+// usuario no toque el scroll, cada cambio vuelve a colocar; la rueda, un toque o una tecla lo sueltan.
+let pinned = false
+const unpin = () => { pinned = false }
+/** @param {Event} ev */
+const onMediaLoaded = (ev) => {
+  const tag = /** @type {Element} */ (ev.target)?.tagName
+  if (pinned && (tag === 'IMG' || tag === 'VIDEO' || tag === 'AUDIO')) scrollToStart()
+}
+
 const scrollToStart = () => nextTick(() => {
   const box = scroller.value
   if (!box) return
@@ -203,7 +215,7 @@ const loadingOlder = ref(false)
 const onScroll = async () => {
   const box = scroller.value
   const pk = threads.activePubkey
-  if (!box || !pk || loadingOlder.value || box.scrollTop > 40 || !threads.hasOlder(pk)) return
+  if (pinned || !box || !pk || loadingOlder.value || box.scrollTop > 40 || !threads.hasOlder(pk)) return
   loadingOlder.value = true
   const before = box.scrollHeight
   try {
@@ -223,11 +235,12 @@ let openedAt = 0
 watch(() => threads.activeThread.length, (n, before) => {
   const last = threads.activeThread[n - 1]
   if (n > (before || 0) && last && last.ts >= openedAt) scrollDown()
-  else if (!before) scrollToStart()
+  else if (!before || pinned) scrollToStart()
 })
 watch(() => threads.activePubkey, (pk) => {
   if (!pk) return
   openedAt = Date.now()
+  pinned = true
   scrollToStart()
   // Los audios y vídeos cambian de alto al cargar: se vuelve a colocar con ellos ya puestos.
   threads.loadFiles(pk).then(() => { if (threads.activePubkey === pk) scrollToStart() }).catch(() => {})
@@ -306,7 +319,12 @@ const grouped = computed(() => {
 
     <div v-if="compat" class="compat-note" role="status">{{ t.conv.compat[compat] }}</div>
 
-    <div class="messages" ref="scroller" @scroll.passive="onScroll">
+    <div
+      class="messages" ref="scroller"
+      @scroll.passive="onScroll"
+      @wheel.passive="unpin" @touchstart.passive="unpin" @keydown="unpin" @mousedown="unpin"
+      @load.capture="onMediaLoaded" @loadedmetadata.capture="onMediaLoaded"
+    >
       <div v-if="loadingOlder" class="older" data-testid="loading-older">{{ t.conv.loadingOlder }}</div>
       <div v-if="threads.activeThread.length === 0" class="empty">
         <div class="empty-content">

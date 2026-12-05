@@ -198,6 +198,17 @@ test('un amigo le manda una foto al otro, byte a byte', async () => {
     await expect(ana.page.getByTestId('msg-in').filter({ hasText: caption }).getByTestId('msg-image')).toBeVisible({ timeout: WAIT })
     const heights = await ana.page.evaluate(() => /** @type {any} */ (window).__photoHeights)
     expect(heights, 'el mensaje de la foto no cambia de alto al cargar').toEqual([Math.round(boxBefore?.height || 0)])
+
+    // Con el chat más alto que la pantalla, al recargar queda en el último mensaje y ahí se
+    // queda mientras el hilo y la foto terminan de cargar (dueño, 2026-12-05).
+    for (let i = 1; i <= 25; i++) await sendText(beto, `relleno ${i} ${runTag}`)
+    await expect(ana.page.getByTestId('msg-in').filter({ hasText: `relleno 25 ${runTag}` })).toBeVisible({ timeout: WAIT })
+    await ana.page.reload()
+    await openConversation(ana)
+    await expect(ana.page.getByTestId('msg-in').filter({ hasText: `relleno 25 ${runTag}` })).toBeVisible({ timeout: WAIT })
+    await ana.page.waitForTimeout(3000)
+    const gap = await ana.page.locator('.messages').evaluate((b) => b.scrollHeight - b.scrollTop - b.clientHeight)
+    expect(gap, 'al recargar, el chat queda abajo del todo').toBeLessThan(4)
   } finally {
     await ana.context.close().catch(() => {})
     await beto.context.close().catch(() => {})
