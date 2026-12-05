@@ -21,8 +21,18 @@ class Conversation(
     /** Where the scroll was in the last build of this screen: the screen is rebuilt on every change, and must not jump. */
     private val place: Place = Place(),
 ) {
-    /** The scroll of the open conversation, kept across rebuilds. */
-    class Place { var pk: String? = null; var size = -1; var y = 0 }
+    /**
+     * Where the conversation's scroll is, across rebuilds. [pending] is a placement asked for and
+     * not yet drawn: on opening, several rebuilds can come before the first frame, and a rebuild
+     * that is never drawn must not lose «go to the last» (it opened at the oldest, 2026-12-05).
+     */
+    class Place { var pk: String? = null; var size = -1; var y = 0; var pending = NONE }
+
+    companion object {
+        private const val NONE = 0
+        private const val AT_LAST = 1
+        private const val AT_NEW = 2
+    }
 
     suspend fun build(): View {
         val contact = e.contacts().firstOrNull { str(it, "publickey") == pk }
@@ -77,22 +87,24 @@ class Conversation(
         // then slid down, once per rebuild — the flicker on opening (dueño, 2026-12-05).
         val sep = newSep
         val opening = place.pk != pk
-        val grew = !opening && thread.size > place.size
-        val keepY = place.y
+        if (opening) { place.pending = if (sep != null) AT_NEW else AT_LAST; place.y = 0 }
+        else if (thread.size > place.size) place.pending = AT_LAST
+        place.pk = pk; place.size = thread.size
         scroll.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 scroll.viewTreeObserver.removeOnPreDrawListener(this)
-                val y = when {
-                    opening && sep != null -> (sep.top - a.px(8)).coerceAtLeast(0)
-                    opening || grew -> list.height // scrollTo clamps it to the bottom
-                    else -> keepY
+                if (place.pk != pk) return true
+                val y = when (place.pending) {
+                    AT_NEW -> if (sep != null) (sep.top - a.px(8)).coerceAtLeast(0) else list.height
+                    AT_LAST -> list.height // scrollTo clamps it to the bottom
+                    else -> place.y
                 }
                 scroll.scrollTo(0, y)
-                if (place.pk == pk) place.y = scroll.scrollY
+                place.pending = NONE
+                place.y = scroll.scrollY
                 return true
             }
         })
-        place.pk = pk; place.size = thread.size
         scroll.setOnScrollChangeListener { _, _, y, _, _ -> if (place.pk == pk) place.y = y }
 
         val input = a.field(t("conv.placeholder"), single = false).apply {
