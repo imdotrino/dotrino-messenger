@@ -102,7 +102,23 @@ const onFilePicked = async (ev) => {
   const input = /** @type {HTMLInputElement} */ (ev.target)
   const file = input.files?.[0]
   input.value = ''
-  if (!file || !c.value) return
+  if (file) await sendPickedFile(file)
+}
+
+// Pegar una imagen (o cualquier archivo) en el cuadro de texto la manda igual que el clip.
+// Si lo pegado es solo texto, el navegador lo pega como siempre.
+/** @param {ClipboardEvent} ev */
+const onPaste = async (ev) => {
+  const file = ev.clipboardData?.files?.[0]
+  if (!file) return
+  ev.preventDefault()
+  if (noDevices.value || sendingFile.value) return
+  await sendPickedFile(file)
+}
+
+/** @param {File} file */
+const sendPickedFile = async (file) => {
+  if (!c.value) return
   sendingFile.value = true
   fileError.value = ''
   fileNotice.value = ''
@@ -394,6 +410,7 @@ const grouped = computed(() => {
         :placeholder="t.conv.placeholder"
         data-testid="composer-input"
         @keydown.enter.exact.prevent="send"
+        @paste="onPaste"
       />
       <button class="send" data-testid="send-message" :disabled="noDevices || !text.trim()" type="submit" :title="t.conv.send">
         <span>➤</span>

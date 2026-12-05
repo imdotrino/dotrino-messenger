@@ -300,6 +300,17 @@ test('un archivo que no es foto llega con su nombre y se descarga igual', async 
     const downloadPath = await download.path()
     const fs2 = await import('node:fs')
     expect(Buffer.compare(fs2.readFileSync(downloadPath), bytes), 'se descargan los mismos bytes').toBe(0)
+
+    // Pegar una imagen en el cuadro de texto la manda, igual que el clip.
+    const dot = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    await beto.page.getByTestId('composer-input').evaluate((el, b64) => {
+      const dt = new DataTransfer()
+      dt.items.add(new File([Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0))], 'pegada.png', { type: 'image/png' }))
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+    }, dot)
+    const pasted = ana.page.getByTestId('msg-in').getByTestId('msg-image').locator('img')
+    await expect(pasted).toBeVisible({ timeout: WAIT })
+    expect(await pasted.getAttribute('src')).toBe(`data:image/png;base64,${dot}`)
   } finally {
     await ana.context.close().catch(() => {})
     await beto.context.close().catch(() => {})
