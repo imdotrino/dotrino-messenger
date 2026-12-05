@@ -127,6 +127,20 @@ const onFilePicked = async (ev) => {
 
 /** @param {ThreadEntry} item */
 const isInline = (item) => INLINE_IMAGE.test(item.file?.mime || '')
+/**
+ * El tamaño de una foto en la burbuja, sacado del ancho y alto que trae el mensaje: la caja existe
+ * antes de que la foto se lea del almacén y no cambia al aparecer (si cambiara, empujaría el scroll).
+ * Sin medidas (mensajes viejos), la foto toma su tamaño al cargar.
+ * @param {ThreadEntry} item
+ */
+const photoBox = (item) => {
+  const w = Number(item.file?.w) || 0
+  const h = Number(item.file?.h) || 0
+  if (!w || !h) return undefined
+  return { aspectRatio: `${w} / ${h}`, width: `min(280px, 60vw, ${Math.round(320 * w / h)}px, ${w}px)` }
+}
+/** Una foto que todavía se está leyendo del almacén y de la que ya se sabe el tamaño. @param {ThreadEntry} item */
+const photoComing = (item) => isInline(item) && !threads.files[item.id] && !!photoBox(item) && threads.readingFiles === threads.activePubkey
 /** @param {ThreadEntry} item @returns {'audio'|'video'|null} */
 const mediaKind = (item) => INLINE_AUDIO.test(item.file?.mime || '') ? 'audio' : INLINE_VIDEO.test(item.file?.mime || '') ? 'video' : null
 
@@ -274,10 +288,11 @@ const grouped = computed(() => {
           <div v-else :class="['msg', item.dir]" :data-testid="'msg-' + item.dir" :data-mid="item.id">
             <div class="bubble">
               <template v-if="item.file">
-                <template v-if="isInline(item) && threads.files[item.id]">
+                <div v-if="photoComing(item)" class="photo photo-coming" :style="photoBox(item)" data-testid="msg-image-coming" aria-hidden="true"></div>
+                <template v-else-if="isInline(item) && threads.files[item.id]">
                   <button
-                    type="button" class="photo" data-testid="msg-image"
-                    :aria-label="item.file.name"
+                    type="button" :class="['photo', { sized: photoBox(item) }]" data-testid="msg-image"
+                    :style="photoBox(item)" :aria-label="item.file.name"
                     @click="viewing = { src: threads.files[item.id], name: item.file.name, mime: item.file.mime }"
                   >
                     <img :src="threads.files[item.id]" :width="item.file.w || undefined" :height="item.file.h || undefined" alt="" />
@@ -305,7 +320,7 @@ const grouped = computed(() => {
                     >⬇</button>
                   </div>
                 </template>
-                <div v-if="!isInline(item) || !threads.files[item.id]" class="file-chip" data-testid="msg-file">
+                <div v-if="!photoComing(item) && (!isInline(item) || !threads.files[item.id])" class="file-chip" data-testid="msg-file">
                   <span class="file-icon" aria-hidden="true">{{ fileIcon(item.file.mime) }}</span>
                   <span class="file-meta">
                     <span class="file-name" data-testid="msg-file-name">{{ item.file.name }}</span>
@@ -545,6 +560,8 @@ const grouped = computed(() => {
   display: block; max-width: min(280px, 60vw); max-height: 320px;
   width: auto; height: auto; object-fit: cover;
 }
+.photo.sized img { width: 100%; height: 100%; max-width: none; max-height: none; }
+.photo-coming { background: color-mix(in srgb, currentColor 12%, transparent); cursor: default; }
 .photo-missing { font-size: 13px; opacity: 0.7; padding: 4px 0; }
 .waits { font-size: 11px; opacity: 0.8; margin-top: 2px; }
 .file-chip {

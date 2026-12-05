@@ -148,6 +148,9 @@ export const useThreadsStore = defineStore('threads', () => {
   const files = ref(/** @type {Record<string, string>} */ ({}))
   /** @type {Set<string>} */
   const filesLoaded = new Set()
+  // La conversación cuyos archivos se están leyendo del almacén: mientras tanto, una foto con su
+  // tamaño conocido ocupa ya su sitio, para que nada empuje el scroll al llegar.
+  const readingFiles = ref('')
   // pubkey -> 'incompatible' | 'unknown'. Lo que dijo su saludo (§14).
   const peerCompat = ref(/** @type {Record<string, 'incompatible'|'unknown'>} */ ({}))
 
@@ -390,6 +393,7 @@ export const useThreadsStore = defineStore('threads', () => {
     const store = await getStore()
     if (!store) return
     filesLoaded.add(pubkey)
+    readingFiles.value = pubkey
     try {
       const list = await store.listThread(fileKey(pubkey))
       /** @type {Map<string, { mime: string, n: number, parts: string[] }>} */
@@ -410,6 +414,8 @@ export const useThreadsStore = defineStore('threads', () => {
     } catch (e) {
       filesLoaded.delete(pubkey)
       console.warn('[messenger] could not read the files:', asError(e).code || '', asError(e).message)
+    } finally {
+      if (readingFiles.value === pubkey) readingFiles.value = ''
     }
   }
 
@@ -783,7 +789,7 @@ export const useThreadsStore = defineStore('threads', () => {
   return {
     threads, activePubkey, activeThread, firstUnreadId, activeContact, outbox, lastIncomingDM, peerCompat,
     ownDevices, ownThreads, ownOf, refreshOwnDevices,
-    files, loadFiles, routeOf, forgetToken,
+    files, readingFiles, loadFiles, routeOf, forgetToken,
     setActive, sendDM, sendFile, flushOutbox, markThreadRead,
     handleIncoming, sendHelloTo, sendContactRequest,
     askRatingsAbout, load,

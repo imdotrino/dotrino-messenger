@@ -71,14 +71,27 @@ class Conversation(
         // It opens at the first unread (with everything read, at the last); when something new
         // arrives, it follows the last; any other rebuild (a receipt, presence, marking it read)
         // stays where it was: one scroll on opening, not one per change.
+        //
+        // The place is set BEFORE the first frame (pre-draw) and without animation: every rebuild
+        // makes a new ScrollView, and placing it with post/fullScroll drew one frame at the top and
+        // then slid down, once per rebuild — the flicker on opening (dueño, 2026-12-05).
         val sep = newSep
         val opening = place.pk != pk
         val grew = !opening && thread.size > place.size
-        when {
-            opening && sep != null -> scroll.post { scroll.scrollTo(0, (sep.top - a.px(8)).coerceAtLeast(0)) }
-            opening || grew -> scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
-            else -> { val y = place.y; scroll.post { scroll.scrollTo(0, y) } }
-        }
+        val keepY = place.y
+        scroll.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                scroll.viewTreeObserver.removeOnPreDrawListener(this)
+                val y = when {
+                    opening && sep != null -> (sep.top - a.px(8)).coerceAtLeast(0)
+                    opening || grew -> list.height // scrollTo clamps it to the bottom
+                    else -> keepY
+                }
+                scroll.scrollTo(0, y)
+                if (place.pk == pk) place.y = scroll.scrollY
+                return true
+            }
+        })
         place.pk = pk; place.size = thread.size
         scroll.setOnScrollChangeListener { _, _, y, _, _ -> if (place.pk == pk) place.y = y }
 

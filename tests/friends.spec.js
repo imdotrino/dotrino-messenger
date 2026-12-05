@@ -179,9 +179,25 @@ test('un amigo le manda una foto al otro, byte a byte', async () => {
 
     // Quien la mandó la ve con el acuse (✓), y la foto sigue ahí al recargar.
     await expect(beto.page.getByTestId('msg-out').filter({ hasText: caption }).locator('.check')).toHaveText('✓', { timeout: WAIT })
+    // Y al recargar la foto ocupa su sitio desde el primer momento: mientras se lee del almacén
+    // hay una caja del mismo tamaño, así que nada cambia de alto ni empuja el scroll.
+    const boxBefore = await received.boundingBox()
+    await ana.page.addInitScript((text) => {
+      const seen = /** @type {number[]} */ ([])
+      Object.assign(window, { __photoHeights: seen })
+      const tick = () => {
+        const el = [...document.querySelectorAll('[data-testid="msg-in"]')].find((m) => m.textContent?.includes(text))
+        const h = el ? Math.round(el.getBoundingClientRect().height) : 0
+        if (h && seen[seen.length - 1] !== h) seen.push(h)
+        requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    }, caption)
     await ana.page.reload()
     await openConversation(ana)
     await expect(ana.page.getByTestId('msg-in').filter({ hasText: caption }).getByTestId('msg-image')).toBeVisible({ timeout: WAIT })
+    const heights = await ana.page.evaluate(() => /** @type {any} */ (window).__photoHeights)
+    expect(heights, 'el mensaje de la foto no cambia de alto al cargar').toEqual([Math.round(boxBefore?.height || 0)])
   } finally {
     await ana.context.close().catch(() => {})
     await beto.context.close().catch(() => {})
