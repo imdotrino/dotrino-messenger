@@ -350,7 +350,6 @@ export const useConnectionStore = defineStore('connection', () => {
     wsProxyClient.on('webrtc_close', () => { routeTick.value++ })
     // El pilar mandó a un token que ya no existe (la otra punta reinició la app) y lo reenvió
     // por su pubkey: ese token se olvida, o los siguientes mensajes volverían a ir ahí.
-    // @ts-expect-error @dotrino/proxy-client 0.45.1 emite 'token_gone' (src/client.js) pero su ProxyEvent no lo declara.
     wsProxyClient.on('token_gone', (peerToken) => {
       import('./contactsStore.js').then(m => m.useContactsStore().markOffline(peerToken)).catch(() => {})
       import('./threadsStore.js').then(m => m.useThreadsStore().forgetToken(peerToken)).catch(() => {})
