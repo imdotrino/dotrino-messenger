@@ -90,10 +90,16 @@ class Conversation(
         if (opening) { place.pending = if (sep != null) AT_NEW else AT_LAST; place.y = 0 }
         else if (thread.size > place.size) place.pending = AT_LAST
         place.pk = pk; place.size = thread.size
-        scroll.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+        // Registered on the WINDOW's observer only while this ScrollView is in it (dueño, 2026-12-05,
+        // tablet: «siempre se abre en el tope»). Added before attaching, the listener moved to the
+        // window's observer, and if this build was replaced before its first frame its own
+        // `removeOnPreDrawListener` no longer reached it (a detached view hands out a new observer):
+        // it stayed for good, firing every frame, placing a list never laid out and overwriting
+        // [place] with its 0. From then on every opening went to the top.
+        val placeIt = object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 scroll.viewTreeObserver.removeOnPreDrawListener(this)
-                if (place.pk != pk) return true
+                if (place.pk != pk || !scroll.isAttachedToWindow) return true
                 val y = when (place.pending) {
                     AT_NEW -> if (sep != null) (sep.top - a.px(8)).coerceAtLeast(0) else list.height
                     AT_LAST -> list.height // scrollTo clamps it to the bottom
@@ -104,6 +110,10 @@ class Conversation(
                 place.y = scroll.scrollY
                 return true
             }
+        }
+        scroll.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { v.viewTreeObserver.addOnPreDrawListener(placeIt) }
+            override fun onViewDetachedFromWindow(v: View) { v.viewTreeObserver.removeOnPreDrawListener(placeIt) }
         })
         scroll.setOnScrollChangeListener { _, _, y, _, _ -> if (place.pk == pk) place.y = y }
 
