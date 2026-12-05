@@ -338,6 +338,24 @@ export const useThreadsStore = defineStore('threads', () => {
     const entry = { id: crypto.randomUUID(), dir: 'out', text: trimmed, ts: Date.now(), pending: true }
     append(pubkey, entry)
     await deliver({ pubkey, entryId: entry.id, text: trimmed, ts: entry.ts })
+    copyToOwn(pubkey, { mid: entry.id, text: trimmed, ts: entry.ts })
+  }
+
+  /**
+   * COPIA A MIS OTROS APARATOS de lo que le mando a un amigo (dueño, 2026-12-05: «un mensaje mío
+   * no me llegó a mí mismo en otro dispositivo»). Antes solo llegaba dando la vuelta por la
+   * bóveda, en la siguiente sincronización del otro aparato. Va sellada a cada aparato del acta,
+   * sin timbre: en vivo si está conectado, y si no, en la cola de 24 h. El otro la pone en el
+   * chat como mía (`DM_COPY`). A mis propios aparatos no se copia: esa conversación ya es entre ellos.
+   * @param {string} pubkey el amigo
+   * @param {{ mid: string, text: string, ts: number, file?: ChatFile }} msg
+   */
+  const copyToOwn = (pubkey, msg) => {
+    if (ownOf(pubkey)) return
+    for (const d of ownDevices.value) {
+      friends.sendOwn(d.pub, { type: 'DM_COPY', to: pubkey, ...msg }, { quiet: true })
+        .catch((e) => console.warn('[messenger] copy to my device failed:', d.label || d.pub.slice(0, 8), asError(e).code || '', asError(e).message))
+    }
   }
 
   /**
@@ -359,6 +377,7 @@ export const useThreadsStore = defineStore('threads', () => {
     await saveFile(pubkey, entry.id, f)
     append(pubkey, entry)
     await deliver({ pubkey, entryId: entry.id, text, ts: entry.ts, file: f })
+    copyToOwn(pubkey, { mid: entry.id, text, ts: entry.ts, file: f })
     return entry
   }
 
@@ -551,6 +570,7 @@ export const useThreadsStore = defineStore('threads', () => {
       const peer = ownAsPeer(who.own)
       if (payload.type === 'DM') return handleDM(null, peer, payload, meta)
       if (payload.type === 'DM_ACK') return handleAck(payload)
+      if (payload.type === 'DM_COPY') return handleCopy(payload)
       return
     }
     // From here on, only contacts. A stranger's message goes nowhere — not to a chat,
@@ -686,6 +706,27 @@ export const useThreadsStore = defineStore('threads', () => {
     catch (e) { console.warn('[messenger] ack failed:', asError(e).code || '', asError(e).message) }
   }
 
+  /**
+   * Lo que mandé desde otro aparato mío a un amigo (`copyToOwn`): entra en su chat como mío y
+   * ya entregado. Solo si es un amigo de mi libro; lo repetido (cola + en vivo, o lo que trajo
+   * la bóveda) entra una vez.
+   * @param {import('../types').DmCopyPayload} payload
+   */
+  const handleCopy = async (payload) => {
+    const to = typeof payload.to === 'string' ? payload.to : ''
+    const contact = to ? contacts.findByPubkey(to) : null
+    if (!contact || typeof payload.text !== 'string' || typeof payload.mid !== 'string') return
+    const file = payload.file === undefined ? null : validIncomingFile(payload.file)
+    if (payload.file !== undefined && !file) {
+      console.warn('[messenger] a copied file was not valid: dropped')
+      return
+    }
+    const pubkey = contact.publickey
+    if ((threads.value[pubkey] || []).some(e => e.id === payload.mid)) return
+    if (file) await saveFile(pubkey, payload.mid, file)
+    append(pubkey, { id: payload.mid, dir: 'out', text: sanitizeMessage(payload.text), ts: Number(payload.ts) || Date.now(), ...(file ? { file: { name: file.name, mime: file.mime, size: file.size, w: file.w, h: file.h } } : {}) })
+  }
+
   /** @param {import('../types').DmAckPayload} payload */
   const handleAck = async (payload) => {
     if (typeof payload.id !== 'string') return
@@ -747,7 +788,47 @@ export const useThreadsStore = defineStore('threads', () => {
   // (sin passphrase) y los hilos cifrados solo aparecen tras unlock + sync.
   // Sin esto, al refrescar la página los mensajes no se ven porque `load`
   // corre antes de que el vault esté desbloqueado.
-  const reload = () => load().catch(e => console.warn('threads.load failed:', e))
+  // Una recarga a la vez: la sincronización avisa tanda a tanda (@dotrino/store ≥ 0.15), y cada
+  // aviso que llega mientras otra corre deja UNA más para después, no una por aviso.
+  /** @type {Promise<void> | null} */
+  let loading = null
+  let again = false
+  const reload = () => {
+    if (loading) { again = true; return loading }
+    loading = load().catch(e => console.warn('threads.load failed:', e)).finally(() => {
+      loading = null
+      if (again) { again = false; reload() }
+    })
+    return loading
+  }
+
+  /** Chats cuya bóveda ya no tiene nada más viejo. */
+  const olderDone = new Set()
+  /**
+   * LOS MENSAJES ANTERIORES, A PEDIDO (scroll arriba): la sincronización solo baja los 200 más
+   * nuevos de cada chat. Baja otra tanda de la bóveda, y los trozos de sus archivos. Devuelve si
+   * quedan más. Sin bóveda no hay nada más que bajar.
+   * @param {string} pubkey
+   * @returns {Promise<boolean>}
+   */
+  const loadOlder = async (pubkey) => {
+    if (!pubkey || olderDone.has(pubkey)) return false
+    const store = await getStore()
+    if (!store || store.vault.state === 'off') return false
+    const r = await store.vaultLoadOlder(pubkey, 200)
+    store.vaultLoadOlder(fileKey(pubkey), 60)
+      .then((f) => { if (f.loaded) { filesLoaded.delete(pubkey); return loadFiles(pubkey) } })
+      .catch((e) => console.warn('[messenger] older files could not be loaded:', asError(e).code || '', asError(e).message))
+    if (r.loaded) {
+      const list = /** @type {ThreadEntry[]} */ (await store.listThread(pubkey))
+      threads.value = mergeThreads(threads.value, { [pubkey]: list })
+      saveLocalCache(threads.value)
+    }
+    if (!r.more) olderDone.add(pubkey)
+    return r.more
+  }
+  /** @param {string} pubkey */
+  const hasOlder = (pubkey) => !olderDone.has(pubkey)
   reload()
   ;(async () => {
     const store = await getStore()
@@ -765,7 +846,16 @@ export const useThreadsStore = defineStore('threads', () => {
   // Con el respaldo por partes (@dotrino/store ≥ 0.11) las lecturas son LOCALES: lo que
   // se escribió en otro aparato ya no aparece solo al leer, llega por este evento. Sin
   // esto, un mensaje mandado desde el móvil no se vería aquí hasta recargar la página.
-  onVaultChanged(() => reload())
+  onVaultChanged((changed) => {
+    reload()
+    // Trozos de archivo que llegaron: el chat abierto los vuelve a leer.
+    for (const k of changed) {
+      if (!k.startsWith(FILE_PREFIX)) continue
+      const pk = k.slice(FILE_PREFIX.length)
+      filesLoaded.delete(pk)
+      if (pk === activePubkey.value) loadFiles(pk).catch(() => {})
+    }
+  })
 
   // ---- Requests inbox: @dotrino/profile/friends -----------------------------------
 
@@ -789,7 +879,7 @@ export const useThreadsStore = defineStore('threads', () => {
   return {
     threads, activePubkey, activeThread, firstUnreadId, activeContact, outbox, lastIncomingDM, peerCompat,
     ownDevices, ownThreads, ownOf, refreshOwnDevices,
-    files, readingFiles, loadFiles, routeOf, forgetToken,
+    files, readingFiles, loadFiles, loadOlder, hasOlder, routeOf, forgetToken,
     setActive, sendDM, sendFile, flushOutbox, markThreadRead,
     handleIncoming, sendHelloTo, sendContactRequest,
     askRatingsAbout, load,

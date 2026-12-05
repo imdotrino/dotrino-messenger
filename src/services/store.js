@@ -40,7 +40,9 @@ export async function getStore () {
       const identity = await getIdentity().catch(() => null)
       // `?? undefined`: el almacén trata null y undefined igual (sin identidad), pero su
       // index.d.ts solo admite undefined.
-      _instance = await Store.connect({ identity: identity ?? undefined })
+      // De cada chat la sincronización con la bóveda baja sola lo más nuevo (200 mensajes, y 60
+      // trozos de archivo de 384 KB); lo anterior se pide al hacer scroll arriba (dueño, 2026-12-05).
+      _instance = await Store.connect({ identity: identity ?? undefined, vaultRecent: (k) => k.startsWith('file:') ? 60 : 200 })
       storeStatus.open = true
       storeStatus.error = null
       watchVault(_instance)

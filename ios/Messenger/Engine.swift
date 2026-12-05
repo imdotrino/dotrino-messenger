@@ -227,6 +227,21 @@ actor MessengerEngine {
         threads.put(pubkey, ["id": .string(id), "dir": "out", "text": .string(t), "ts": .int(ts), "pending": true])
         onChange()
         _ = await deliver(["pubkey": .string(pubkey), "entryId": .string(id), "text": .string(t), "ts": .int(ts)])
+        await copyToOwn(pubkey, ["mid": .string(id), "text": .string(t), "ts": .int(ts)])
+    }
+
+    /// A COPY TO MY OTHER DEVICES of what I send a friend (dueño, 2026-12-05: «un mensaje mío no me
+    /// llegó a mí mismo en otro dispositivo»): sealed to each device of the record, without ringing;
+    /// live if it is connected, else in the 24 h queue. The other one puts it in the chat as mine
+    /// (`DM_COPY`). Not for my own devices: that conversation is already between them.
+    private func copyToOwn(_ pubkey: String, _ msg: [String: JSON]) async {
+        if await friends.ownDevice(pubkey) != nil { return }
+        var payload = msg
+        payload["type"] = "DM_COPY"; payload["to"] = .string(pubkey)
+        for d in await friends.ownDevices() {
+            do { try await friends.sendOwn(d.pub, .object(payload), quiet: true) }
+            catch { print("[messenger] copy to my device \(d.label ?? String(d.pub.prefix(8))) failed: \(error)") }
+        }
     }
 
     private func deliver(_ item: JSON) async -> Bool {
@@ -276,6 +291,7 @@ actor MessengerEngine {
             switch m.payload["type"]?.string {
             case "DM": await onDM(m, own.pub, own.label ?? String(own.pub.prefix(8)))
             case "DM_ACK": onAck(m)
+            case "DM_COPY": onCopy(m)
             default: break
             }
             return
@@ -337,6 +353,22 @@ actor MessengerEngine {
             try bytes.write(to: dir.appendingPathComponent(Self.fileName(mid, name)), options: [.atomic, .completeFileProtection])
         } catch { print("messenger: could not keep a file: \(error)"); return nil }
         return ["name": .string(name), "mime": .string(mime), "size": .int(Int64(bytes.count))]
+    }
+
+    /// What I sent a friend from another device of mine (`copyToOwn`): into their chat as mine and
+    /// already delivered. Only for a contact of my book; a repeat (queue + live, or the backup) once.
+    private func onCopy(_ m: SealedSession.Message) {
+        guard let pk = m.payload["to"]?.string, (try? peers.get(pk))?["isContact"]?.bool == true,
+              let mid = m.payload["mid"]?.string, !threads.list(pk).contains(where: { $0["id"]?.string == mid }) else { return }
+        let file = m.payload["file"]
+        guard let text = m.payload["text"]?.string ?? (file?.object != nil ? "" : nil) else { return }
+        let clean = Self.sanitizeMessage(text)
+        let media = keepFile(mid, file)
+        if clean.isEmpty && media == nil { return }
+        var e: [String: JSON] = ["id": .string(mid), "dir": "out", "text": .string(clean), "ts": .int(m.payload["ts"]?.int ?? nowMs())]
+        if let media { e["media"] = media }
+        threads.put(pk, .object(e))
+        onChange()
     }
 
     private func onDM(_ m: SealedSession.Message, _ pk: String, _ nickname: String) async {

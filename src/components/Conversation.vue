@@ -181,6 +181,26 @@ const scrollToStart = () => nextTick(() => {
   box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 8
 })
 
+// MENSAJES ANTERIORES (dueño, 2026-12-05): de cada chat se sincronizan los 200 más nuevos; al
+// llegar arriba se piden los siguientes a la bóveda, y el scroll se queda donde estaba.
+const loadingOlder = ref(false)
+const onScroll = async () => {
+  const box = scroller.value
+  const pk = threads.activePubkey
+  if (!box || !pk || loadingOlder.value || box.scrollTop > 40 || !threads.hasOlder(pk)) return
+  loadingOlder.value = true
+  const before = box.scrollHeight
+  try {
+    await threads.loadOlder(pk)
+  } catch (e) {
+    console.warn('[messenger] older messages could not be loaded:', /** @type {any} */ (e)?.code || '', /** @type {any} */ (e)?.message || e)
+  } finally {
+    loadingOlder.value = false
+    await nextTick()
+    if (threads.activePubkey === pk && scroller.value) scroller.value.scrollTop += scroller.value.scrollHeight - before
+  }
+}
+
 // Cuándo se abrió la conversación: solo lo que llega DESPUÉS baja el scroll al último. Lo que
 // aparece al cargar el hilo (el almacén responde después de abrir) no es nuevo y no mueve nada.
 let openedAt = 0
@@ -270,7 +290,8 @@ const grouped = computed(() => {
 
     <div v-if="compat" class="compat-note" role="status">{{ t.conv.compat[compat] }}</div>
 
-    <div class="messages" ref="scroller">
+    <div class="messages" ref="scroller" @scroll.passive="onScroll">
+      <div v-if="loadingOlder" class="older" data-testid="loading-older">{{ t.conv.loadingOlder }}</div>
       <div v-if="threads.activeThread.length === 0" class="empty">
         <div class="empty-content">
           <p class="big">{{ t.conv.emptyBig }}</p>
@@ -562,6 +583,7 @@ const grouped = computed(() => {
 }
 .photo.sized img { width: 100%; height: 100%; max-width: none; max-height: none; }
 .photo-coming { background: color-mix(in srgb, currentColor 12%, transparent); cursor: default; }
+.older { text-align: center; font-size: 12px; color: var(--muted); padding: 6px 0; }
 .photo-missing { font-size: 13px; opacity: 0.7; padding: 4px 0; }
 .waits { font-size: 11px; opacity: 0.8; margin-top: 2px; }
 .file-chip {

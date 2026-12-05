@@ -263,6 +263,25 @@ class EngineTest {
         assertEquals(listOf(owner.publickey), ana.engine.contacts().map(::key).filter { ana.engine.isPinned(it) })
     }
 
+    @Test fun whatISendAFriendReachesMyOtherDeviceAsMine() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val record = recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa")
+        val phone = Person(net, "Tel", phoneKeys, record); val pc = Person(net, "PC", pcKeys, record)
+        val ana = Person(net, "Ana")
+        for (me in listOf(phone, pc)) {
+            until("ana has a code") { ana.engine.pairingCode != null }
+            me.engine.friends.requestByCode(ana.engine.pairingCode!!, "")
+            until("ana gets the request") { ana.engine.requests().any { it.dir == "in" && it.pubkey == me.pubkey } }
+            ana.engine.acceptRequest(me.pubkey)
+            until("ana is a contact") { me.people().any { key(it) == ana.pubkey } }
+        }
+        phone.engine.sendDM(ana.pubkey, "hola desde el teléfono")
+        until("the PC has it in ana's chat, as mine") { pc.engine.thread(ana.pubkey).any { it["text"]!!.jsonPrimitive.content == "hola desde el teléfono" } }
+        val e = pc.engine.thread(ana.pubkey).single()
+        assertEquals("out", e["dir"]!!.jsonPrimitive.content)
+        assertTrue("no notice for my own message", pc.notices.none { it.fromPubkey == ana.pubkey })
+    }
+
     @Test fun aContactIsTheirAccountAndEveryDeviceGetsTheMessage() = runBlocking {
         val net = Net(); val owner = SoftKeys(); val k1 = SoftKeys(); val k2 = SoftKeys()
         val card = cardFor(owner, k1, k2)

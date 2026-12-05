@@ -224,6 +224,21 @@ class MessengerEngine(
         threads.put(pubkey, entry)
         changed()
         deliver(buildJsonObject { put("pubkey", pubkey); put("entryId", str(entry, "id")!!); put("text", t); put("ts", long(entry, "ts")!!) })
+        copyToOwn(pubkey, buildJsonObject { put("mid", str(entry, "id")!!); put("text", t); put("ts", long(entry, "ts")!!) })
+    }
+
+    /**
+     * A COPY TO MY OTHER DEVICES of what I send a friend (dueño, 2026-12-05: «un mensaje mío no me
+     * llegó a mí mismo en otro dispositivo»): sealed to each device of the record, without ringing;
+     * live if it is connected, else in the 24 h queue. The other one puts it in the chat as mine
+     * (`DM_COPY`). Not for my own devices: that conversation is already between them.
+     */
+    private suspend fun copyToOwn(pubkey: String, msg: JsonObject) {
+        if (friends.ownDevice(pubkey) != null) return
+        val payload = JsonObject(msg + mapOf("type" to JsonPrimitive("DM_COPY"), "to" to JsonPrimitive(pubkey)))
+        for (d in runCatching { friends.ownDevices() }.getOrElse { onWarn("could not read my devices", it); emptyList() }) {
+            runCatching { friends.sendOwn(d.pub, payload, true) }.onFailure { onWarn("copy to my device ${d.label ?: d.pub.take(8)}", it) }
+        }
     }
 
     private suspend fun deliver(item: JsonObject): Boolean {
@@ -282,6 +297,7 @@ class MessengerEngine(
             when (type) {
                 "DM" -> onDM(m, own.pub, own.label ?: own.pub.take(8))
                 "DM_ACK" -> onAck(m)
+                "DM_COPY" -> onCopy(m)
             }
             return
         }
@@ -330,6 +346,26 @@ class MessengerEngine(
         dir.mkdirs()
         java.io.File(dir, safeName(mid)).writeBytes(bytes)
         return buildJsonObject { put("name", name); put("mime", mime); put("size", bytes.size) }
+    }
+
+    /**
+     * What I sent a friend from another device of mine ([copyToOwn]): into their chat as mine and
+     * already delivered. Only for a contact of my book; a repeat (queue + live, or the backup) once.
+     */
+    private suspend fun onCopy(m: SealedSession.Message) {
+        val pk = str(m.payload, "to") ?: return
+        if (peers.get(pk)?.let { (it["isContact"] as? JsonPrimitive)?.content == "true" } != true) return
+        val mid = str(m.payload, "mid") ?: return
+        if (threads.list(pk).any { str(it, "id") == mid }) return
+        val file = m.payload["file"] as? JsonObject
+        val clean = sanitizeMessage(str(m.payload, "text") ?: if (file != null) "" else return)
+        val media = keepFile(mid, file)
+        if (clean.isEmpty() && media == null) return
+        threads.put(pk, buildJsonObject {
+            put("id", mid); put("dir", "out"); put("text", clean); put("ts", long(m.payload, "ts") ?: now())
+            media?.let { put("media", it) }
+        })
+        changed()
     }
 
     private suspend fun onDM(m: SealedSession.Message, pk: String, nickname: String) {
