@@ -137,12 +137,6 @@ export function validIncomingFile (raw) {
 }
 
 /**
- * Guardar un archivo recibido. Se descarga SIEMPRE como binario, nunca se abre aquí: un HTML
- * o un SVG abierto dentro de la app correría con sus permisos.
- * @param {string} dataUri
- * @param {string} name
- */
-/**
  * Un archivo recibido (data URI) como `File`, para compartirlo.
  * @param {string} dataUri
  * @param {string} name
@@ -173,6 +167,12 @@ export async function shareFile (dataUri, name, mime) {
   catch (e) { if (/** @type {Error} */ (e).name !== 'AbortError') throw e }
 }
 
+/**
+ * Guardar un archivo recibido. Se descarga SIEMPRE como binario, nunca se abre aquí: un HTML
+ * o un SVG abierto dentro de la app correría con sus permisos.
+ * @param {string} dataUri
+ * @param {string} name
+ */
 export function downloadFile (dataUri, name) {
   const b64 = dataUri.slice(dataUri.indexOf(',') + 1)
   const bin = atob(b64)
