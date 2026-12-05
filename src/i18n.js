@@ -124,6 +124,11 @@ export const messages = {
       attach: 'Mandar un archivo',
       photo: 'Foto',
       download: 'Descargar',
+      share: 'Compartir',
+      shareUnavailable: 'Este navegador no puede compartir archivos',
+      shareFailed: 'No se pudo compartir el archivo',
+      saved: 'Guardado en Descargas',
+      saveFailed: 'No se pudo guardar el archivo',
       fileMissing: 'Este archivo no está en este aparato',
       fileError: 'No se pudo mandar el archivo. Inténtalo de nuevo.',
       waits: {
@@ -280,6 +285,11 @@ export const messages = {
       attach: 'Send a file',
       photo: 'Photo',
       download: 'Download',
+      share: 'Share',
+      shareUnavailable: 'This browser cannot share files',
+      shareFailed: 'Could not share the file',
+      saved: 'Saved to Downloads',
+      saveFailed: 'Could not save the file',
       fileMissing: 'This file is not on this device',
       fileError: 'The file could not be sent. Try again.',
       waits: {

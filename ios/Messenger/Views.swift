@@ -228,6 +228,8 @@ struct ConversationView: View {
     @State private var playing: URL?
     /// The file shown with Quick Look (an image, a document, a format the player cannot open).
     @State private var previewing: URL?
+    /// A file being saved to Files («Descargar»).
+    @State private var exporting: URL?
     /// The scroll already went to the «New» separator once: from then on it follows the last message.
     @State private var placed = false
 
@@ -292,6 +294,9 @@ struct ConversationView: View {
         .sheet(isPresented: Binding(get: { previewing != nil }, set: { if !$0 { previewing = nil } })) {
             if let u = previewing { FilePreview(url: u) { previewing = nil } }
         }
+        .sheet(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } })) {
+            if let u = exporting { SaveToFiles(url: u) }
+        }
     }
 
     /// A file that arrived. Audio and video the system player opens: ▶, full screen. An image: its
@@ -299,7 +304,22 @@ struct ConversationView: View {
     /// tap opens it with Quick Look, which shows documents and images and, with its share button,
     /// hands to another app what it cannot show. The bytes are in the engine's media folder, never in
     /// the thread.
+    /// A file and, under it, its actions: share it with another app, or save a copy in Files.
     @ViewBuilder private func mediaChip(_ md: AppModel.Media, mine: Bool) -> some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            mediaContent(md, mine: mine)
+            if let u = md.url {
+                HStack(spacing: 14) {
+                    ShareLink(item: u) { Label(t("conv.share"), systemImage: "square.and.arrow.up") }
+                        .accessibilityIdentifier("msg-file-share")
+                    Button { exporting = u } label: { Label(t("conv.download"), systemImage: "arrow.down.circle") }
+                        .accessibilityIdentifier("msg-file-download")
+                }.font(.footnote).foregroundColor(mine ? .white : Palette.accent)
+            }
+        }
+    }
+
+    @ViewBuilder private func mediaContent(_ md: AppModel.Media, mine: Bool) -> some View {
         let ext = (md.name as NSString).pathExtension.lowercased()
         let playable = (md.mime.hasPrefix("audio/") || md.mime.hasPrefix("video/")) && !md.mime.hasSuffix("/webm") && ext != "webm"
         let id = md.mime.hasPrefix("video/") ? "msg-video" : md.mime.hasPrefix("audio/") ? "msg-audio" : md.mime.hasPrefix("image/") ? "msg-image" : "msg-file"
@@ -421,6 +441,18 @@ struct RateSheet: View {
 /// Shows a file that arrived in a chat with Quick Look: documents (PDF, Word, text, CSV…) and
 /// images. What it cannot show it says so, and its share button opens the file with another app,
 /// which is the person's own choice. The file is the app's own (its media folder).
+/// «Descargar» on iOS: the system's picker to save a copy of the file in Files (on the phone, in
+/// iCloud, or any provider the person has). The app's own copy stays where it is.
+struct SaveToFiles: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let p = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        p.view.accessibilityIdentifier = "save-to-files"
+        return p
+    }
+    func updateUIViewController(_ vc: UIDocumentPickerViewController, context: Context) {}
+}
+
 struct FilePreview: UIViewControllerRepresentable {
     let url: URL
     let close: () -> Void

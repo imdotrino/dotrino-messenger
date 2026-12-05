@@ -142,6 +142,37 @@ export function validIncomingFile (raw) {
  * @param {string} dataUri
  * @param {string} name
  */
+/**
+ * Un archivo recibido (data URI) como `File`, para compartirlo.
+ * @param {string} dataUri
+ * @param {string} name
+ * @param {string} mime
+ */
+export function fileOf (dataUri, name, mime) {
+  const bin = atob(dataUri.slice(dataUri.indexOf(',') + 1))
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return new File([bytes], cleanName(name), { type: mime || 'application/octet-stream' })
+}
+
+/** Si este navegador puede pasarle un archivo a otra app (Web Share con archivos). */
+export function canShareFiles () {
+  if (typeof navigator === 'undefined' || typeof navigator.canShare !== 'function') return false
+  try { return navigator.canShare({ files: [new File([new Uint8Array(1)], 'a.txt', { type: 'text/plain' })] }) } catch { return false }
+}
+
+/**
+ * Le pasa el archivo a otra app con el diálogo de compartir del sistema. Si la persona lo cierra
+ * sin elegir (`AbortError`), no es un fallo.
+ * @param {string} dataUri
+ * @param {string} name
+ * @param {string} mime
+ */
+export async function shareFile (dataUri, name, mime) {
+  try { await navigator.share({ files: [fileOf(dataUri, name, mime)] }) }
+  catch (e) { if (/** @type {Error} */ (e).name !== 'AbortError') throw e }
+}
+
 export function downloadFile (dataUri, name) {
   const b64 = dataUri.slice(dataUri.indexOf(',') + 1)
   const bin = atob(b64)

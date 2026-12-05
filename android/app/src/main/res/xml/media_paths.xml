@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only the media folder of the chats: a document the person chose to open with another app. -->
+<!-- Only the media folder of the chats (a document opened with another app) and the copies made
+     to share one under its own name: nothing else of the app is ever handed out. -->
 <paths>
     <files-path name="media" path="media/" />
+    <cache-path name="share" path="share/" />
 </paths>

@@ -173,6 +173,8 @@ export const useThreadsStore = defineStore('threads', () => {
    * @type {import('vue').Ref<string|null>}
    */
   const firstUnreadId = ref(null)
+  // La app abre con la conversación de la última vez: también empieza en su primer no leído.
+  if (activePubkey.value) firstUnreadId.value = (threads.value[activePubkey.value] || []).find(e => e.dir === 'in' && !e._read)?.id || null
   const activeThread = computed(() => activePubkey.value ? (threads.value[activePubkey.value] || []) : [])
   const activeContact = computed(() => {
     if (!activePubkey.value) return null
@@ -774,6 +776,9 @@ export const useThreadsStore = defineStore('threads', () => {
    * @param {'in'|'out'} [dir]
    */
   const dismissRequest = (pubkey, dir = 'in') => friends.dismiss(pubkey, dir)
+
+  // Y lo que se ve al abrir la app queda leído, como al entrar en la conversación.
+  if (activePubkey.value) markThreadRead(activePubkey.value).catch(() => {})
 
   return {
     threads, activePubkey, activeThread, firstUnreadId, activeContact, outbox, lastIncomingDM, peerCompat,

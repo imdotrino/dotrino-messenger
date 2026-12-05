@@ -166,6 +166,17 @@ test('un amigo le manda una foto al otro, byte a byte', async () => {
     console.log(`photo of ${(png.length * 0.75 / 1048576).toFixed(1)} MB delivered in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
     expect(await img.getAttribute('src'), 'llegan los mismos bytes, sin recomprimir').toBe(`data:image/png;base64,${png}`)
 
+    // Abierta: se amplía con doble toque, se descarga con su nombre y se cierra.
+    await received.getByTestId('msg-image').click()
+    const viewer = ana.page.getByTestId('image-viewer')
+    await expect(viewer).toBeVisible()
+    await viewer.locator('img').dblclick()
+    await expect(viewer.locator('img')).toHaveClass(/zoomed/)
+    const [dl] = await Promise.all([ana.page.waitForEvent('download'), viewer.getByTestId('viewer-download').click()])
+    expect(dl.suggestedFilename()).toBe('foto.png')
+    await viewer.getByTestId('viewer-close').click()
+    await expect(viewer).toBeHidden()
+
     // Quien la mandó la ve con el acuse (✓), y la foto sigue ahí al recargar.
     await expect(beto.page.getByTestId('msg-out').filter({ hasText: caption }).locator('.check')).toHaveText('✓', { timeout: WAIT })
     await ana.page.reload()

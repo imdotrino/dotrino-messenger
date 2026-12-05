@@ -18,9 +18,12 @@ class Conversation(
     private val onRate: (String) -> Unit,
     /** The first message that was unread when it opened: the «New» separator goes before it, and the scroll starts there. */
     private val firstUnread: String? = null,
-    /** How many messages there were when it opened: once more arrive, the scroll follows the last one. */
-    private val openedSize: Int = 0,
+    /** Where the scroll was in the last build of this screen: the screen is rebuilt on every change, and must not jump. */
+    private val place: Place = Place(),
 ) {
+    /** The scroll of the open conversation, kept across rebuilds. */
+    class Place { var pk: String? = null; var size = -1; var y = 0 }
+
     suspend fun build(): View {
         val contact = e.contacts().firstOrNull { str(it, "publickey") == pk }
         // One of MY devices (the record's): its name is the record's label, and there is nothing to rate.
@@ -65,10 +68,19 @@ class Conversation(
         }
         val scroll = ScrollView(a).apply { addView(list); isFillViewport = true }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        // It opens at the first unread; with everything read, or once something new arrives, at the last.
+        // It opens at the first unread (with everything read, at the last); when something new
+        // arrives, it follows the last; any other rebuild (a receipt, presence, marking it read)
+        // stays where it was: one scroll on opening, not one per change.
         val sep = newSep
-        if (sep != null && thread.size == openedSize) scroll.post { scroll.scrollTo(0, (sep.top - a.px(8)).coerceAtLeast(0)) }
-        else scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        val opening = place.pk != pk
+        val grew = !opening && thread.size > place.size
+        when {
+            opening && sep != null -> scroll.post { scroll.scrollTo(0, (sep.top - a.px(8)).coerceAtLeast(0)) }
+            opening || grew -> scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            else -> { val y = place.y; scroll.post { scroll.scrollTo(0, y) } }
+        }
+        place.pk = pk; place.size = thread.size
+        scroll.setOnScrollChangeListener { _, _, y, _, _ -> if (place.pk == pk) place.y = y }
 
         val input = a.field(t("conv.placeholder"), single = false).apply {
             tag = "composer-input"; maxLines = 5; imeOptions = EditorInfo.IME_ACTION_SEND
@@ -142,15 +154,33 @@ class Conversation(
     private fun mediaChip(id: String, media: kotlinx.serialization.json.JsonObject, mine: Boolean): View {
         val name = (media["name"] as? JsonPrimitive)?.content ?: ""
         val mime = (media["mime"] as? JsonPrimitive)?.content ?: ""
+        val file = e.mediaFile(id) ?: return content(null, name, mime, mine)
+        // Every file has its actions under it: share it with another app, or keep a copy in Downloads.
+        return LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(content(file, name, mime, mine))
+            addView(LinearLayout(a).apply {
+                gravity = Gravity.END
+                val ink = a.col(if (mine) R.color.m_on_accent else R.color.m_accent)
+                addView(action("⇪  " + t("conv.share"), ink, "msg-file-share") { Player.share(a, file, name, mime) })
+                addView(action("⬇  " + t("conv.download"), ink, "msg-file-download") { Player.save(a, file, name, mime) })
+            })
+        }
+    }
+
+    private fun action(text: String, ink: Int, id: String, run: () -> Unit) = a.label(text, 13f, ink).apply {
+        tag = id; setPadding(a.px(10), a.px(6), a.px(4), a.px(2)); setOnClickListener { run() }
+    }
+
+    private fun content(file: java.io.File?, name: String, mime: String, mine: Boolean): View {
         val playable = mime.startsWith("audio/") || mime.startsWith("video/")
-        val file = e.mediaFile(id)
         if (mime.startsWith("image/") && file != null) {
             val bmp = Player.thumb(file, a.px(240))
             if (bmp != null) return android.widget.ImageView(a).apply {
                 setImageBitmap(bmp); adjustViewBounds = true; maxWidth = a.px(240); maxHeight = a.px(240)
                 tag = "msg-image"; contentDescription = t("conv.open") + " " + name
                 setPadding(0, a.px(2), 0, a.px(4))
-                setOnClickListener { Player.showImage(a, file) }
+                setOnClickListener { Player.showImage(a, file, name, mime) }
             }
         }
         return a.label((if (playable) "▶  " else "📎  ") + name, 15f, a.col(if (mine) R.color.m_on_accent else R.color.m_accent), bold = true).apply {

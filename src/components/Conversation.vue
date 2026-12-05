@@ -4,7 +4,8 @@ import { useThreadsStore } from '../stores/threadsStore'
 import { useContactsStore } from '../stores/contactsStore'
 import { t, locale } from '../i18n'
 import { useConnectionStore } from '../stores/connectionStore'
-import { INLINE_IMAGE, INLINE_AUDIO, INLINE_VIDEO, LIMITS, fitsRoute, humanSize, downloadFile, blobUrlOf } from '../utils/file'
+import { INLINE_IMAGE, INLINE_AUDIO, INLINE_VIDEO, LIMITS, fitsRoute, humanSize, downloadFile, blobUrlOf, canShareFiles, shareFile } from '../utils/file'
+import ImageViewer from './ImageViewer.vue'
 import { asError } from '../utils/errors'
 
 /** @typedef {import('../utils/file').Route} Route */
@@ -27,7 +28,17 @@ const fileError = ref('')
 const fileNotice = ref('')
 // La foto que se abre a pantalla completa (data URI), o null.
 /** @type {import('vue').Ref<string|null>} */
+/** La imagen abierta a pantalla completa. @type {import('vue').Ref<{ src: string, name: string, mime: string } | null>} */
 const viewing = ref(null)
+const sharable = canShareFiles()
+const shareError = ref('')
+/** @param {ThreadEntry} item */
+const share = async (item) => {
+  shareError.value = ''
+  const data = threads.files[item.id]
+  if (!data || !item.file) return
+  try { await shareFile(data, item.file.name, item.file.mime) } catch (e) { shareError.value = t.value.conv.shareFailed; console.warn('[messenger] share failed:', asError(e).message) }
+}
 
 
 const c = computed(() => threads.activeContact)
@@ -156,9 +167,17 @@ const scrollToStart = () => nextTick(() => {
   box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 8
 })
 
-watch(() => threads.activeThread.length, (n, before) => { if (n > (before || 0)) scrollDown() })
+// Cuándo se abrió la conversación: solo lo que llega DESPUÉS baja el scroll al último. Lo que
+// aparece al cargar el hilo (el almacén responde después de abrir) no es nuevo y no mueve nada.
+let openedAt = 0
+watch(() => threads.activeThread.length, (n, before) => {
+  const last = threads.activeThread[n - 1]
+  if (n > (before || 0) && last && last.ts >= openedAt) scrollDown()
+  else if (!before) scrollToStart()
+})
 watch(() => threads.activePubkey, (pk) => {
   if (!pk) return
+  openedAt = Date.now()
   scrollToStart()
   // Los audios y vídeos cambian de alto al cargar: se vuelve a colocar con ellos ya puestos.
   threads.loadFiles(pk).then(() => { if (threads.activePubkey === pk) scrollToStart() }).catch(() => {})
@@ -259,7 +278,7 @@ const grouped = computed(() => {
                   <button
                     type="button" class="photo" data-testid="msg-image"
                     :aria-label="item.file.name"
-                    @click="viewing = threads.files[item.id]"
+                    @click="viewing = { src: threads.files[item.id], name: item.file.name, mime: item.file.mime }"
                   >
                     <img :src="threads.files[item.id]" :width="item.file.w || undefined" :height="item.file.h || undefined" alt="" />
                   </button>
@@ -274,6 +293,17 @@ const grouped = computed(() => {
                     :src="mediaSrc(item) || undefined" controls playsinline preload="metadata"
                     :width="item.file.w || undefined" :height="item.file.h || undefined" :aria-label="item.file.name"
                   ></video>
+                  <div class="media-actions">
+                    <button
+                      type="button" class="file-dl" data-testid="msg-media-share" :disabled="!sharable"
+                      :title="sharable ? t.conv.share : t.conv.shareUnavailable" :aria-label="t.conv.share" @click="share(item)"
+                    >⇪</button>
+                    <button
+                      type="button" class="file-dl" data-testid="msg-media-download"
+                      :title="t.conv.download" :aria-label="t.conv.download"
+                      @click="downloadFile(threads.files[item.id], item.file.name)"
+                    >⬇</button>
+                  </div>
                 </template>
                 <div v-if="!isInline(item) || !threads.files[item.id]" class="file-chip" data-testid="msg-file">
                   <span class="file-icon" aria-hidden="true">{{ fileIcon(item.file.mime) }}</span>
@@ -281,6 +311,13 @@ const grouped = computed(() => {
                     <span class="file-name" data-testid="msg-file-name">{{ item.file.name }}</span>
                     <span class="file-size">{{ humanSize(item.file.size || 0) }}</span>
                   </span>
+                  <button
+                    type="button" class="file-dl" data-testid="msg-file-share"
+                    :disabled="!threads.files[item.id] || !sharable"
+                    :title="!threads.files[item.id] ? t.conv.fileMissing : sharable ? t.conv.share : t.conv.shareUnavailable"
+                    :aria-label="t.conv.share"
+                    @click="share(item)"
+                  >⇪</button>
                   <button
                     type="button" class="file-dl" data-testid="msg-file-download"
                     :disabled="!threads.files[item.id]"
@@ -304,6 +341,7 @@ const grouped = computed(() => {
 
     <p v-if="noDevices" class="no-devices" role="status" data-testid="no-devices">{{ t.conv.noDevices }}</p>
     <p v-if="fileNotice" class="file-notice" role="status" data-testid="file-notice">{{ fileNotice }}</p>
+    <p v-if="shareError" class="file-notice" role="status" data-testid="share-error">{{ shareError }}</p>
     <p v-if="fileError" class="image-error" role="alert" data-testid="file-error">{{ fileError }}</p>
     <form class="composer" @submit.prevent="send">
       <input ref="fileInput" type="file" hidden data-testid="file-input" @change="onFilePicked" />
@@ -326,9 +364,7 @@ const grouped = computed(() => {
       </button>
     </form>
 
-    <div v-if="viewing" class="viewer" data-testid="image-viewer" @click="viewing = null">
-      <img :src="viewing" alt="" />
-    </div>
+    <ImageViewer v-if="viewing" :src="viewing.src" :name="viewing.name" :mime="viewing.mime" @close="viewing = null" />
   </div>
 </template>
 
@@ -537,14 +573,7 @@ const grouped = computed(() => {
 }
 .image-error { margin: 0; padding: 8px 20px; font-size: 12px; color: var(--dt-danger, #b3261e); }
 .clip:disabled { opacity: 0.4; cursor: not-allowed; }
-.viewer {
-  position: fixed; inset: 0; z-index: 50;
-  background: color-mix(in srgb, #000 88%, transparent);
-  display: flex; align-items: center; justify-content: center;
-  padding: env(safe-area-inset-top, 0) 12px env(safe-area-inset-bottom, 0);
-  cursor: zoom-out;
-}
-.viewer img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.media-actions { display: flex; gap: 8px; justify-content: flex-end; padding: 6px 2px 2px; }
 
 /* ----- Composer ----- */
 .composer {

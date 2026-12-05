@@ -251,7 +251,7 @@ class MainActivity : Activity() {
         scope.launch {
             val view = when {
                 !e.hasNickname -> nicknameScreen(e)
-                open != null -> Conversation(this@MainActivity, e, open!!, ::closeConversation, ::openRate, firstUnread, openedSize).build()
+                open != null -> Conversation(this@MainActivity, e, open!!, ::closeConversation, ::openRate, firstUnread, convPlace).build()
                 else -> listScreen(e)
             }
             c.removeAllViews()
@@ -377,15 +377,15 @@ class MainActivity : Activity() {
 
     // ---------- navigation ----------
 
-    /** The first message unread when the conversation opened (the «New» separator) and how many there were then. */
+    /** The first message unread when the conversation opened (the «New» separator), and where its scroll is. */
     private var firstUnread: String? = null
-    private var openedSize = 0
+    private val convPlace = Conversation.Place()
 
     fun openConversation(pk: String) {
         // Noted BEFORE marking it read: the conversation starts there (owner, 2026-12-04).
         val th = engine?.thread(pk).orEmpty()
         firstUnread = th.firstOrNull { str(it, "dir") == "in" && (it["_read"] as? kotlinx.serialization.json.JsonPrimitive)?.content != "true" }?.let { str(it, "id") }?.ifEmpty { null }
-        openedSize = th.size
+        convPlace.pk = null
         open = pk
         engine?.active = if (resumed) pk else null
         notify.clear(pk)
