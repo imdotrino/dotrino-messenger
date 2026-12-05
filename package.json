@@ -8,7 +8,8 @@
       "pwa",
       "ios",
       "android"
-    ]
+    ],
+    "site": "messenger"
   },
   "scripts": {
     "dev": "vite",
