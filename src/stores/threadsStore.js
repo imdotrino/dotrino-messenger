@@ -497,7 +497,7 @@ export const useThreadsStore = defineStore('threads', () => {
       // No cabe por el camino de ahora: sale cuando el contacto se conecte, o cuando haya
       // canal directo. Se dice en la burbuja, no se queda en un ⌛ mudo.
       if (asError(e).code === 'too-big-for-queue') updateEntry(item.pubkey, item.entryId, { waits: 'online' })
-      if (asError(e).code === 'too-big-for-relay' || asError(e).code === 'direct-lost') updateEntry(item.pubkey, item.entryId, { waits: 'direct' })
+      if (['too-big-for-relay', 'direct-lost', 'needs-direct-or-config'].includes(asError(e).code || '')) updateEntry(item.pubkey, item.entryId, { waits: 'direct' })
       // La otra punta dijo en su saludo que no entiende bytes (una versión anterior, la app
       // nativa): sale cuando se actualice y vuelva a saludar.
       if (asError(e).code === 'peer-no-binary') updateEntry(item.pubkey, item.entryId, { waits: 'version' })

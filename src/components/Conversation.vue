@@ -73,7 +73,7 @@ watch(() => [c.value?.publickey, connection.routeTick, online.value, connection.
 const routeTimer = setInterval(refreshRoute, 5000)
 onUnmounted(() => clearInterval(routeTimer))
 const routeLimit = computed(() => {
-  const max = LIMITS[route.value]
+  const max = connection.profileMailbox ? null : LIMITS[route.value]
   return max == null ? t.value.conv.route.noLimit : t.value.conv.route.upTo.replace('{size}', humanSize(max))
 })
 
@@ -123,7 +123,7 @@ const sendPickedFile = async (file) => {
   fileError.value = ''
   fileNotice.value = ''
   await refreshRoute()
-  if (!fitsRoute(file.size, route.value)) {
+  if (!connection.profileMailbox && !fitsRoute(file.size, route.value)) {
     const n = t.value.conv.notice
     fileNotice.value = (route.value === 'proxy' ? n.proxy : n.offline)
       .replace('{size}', humanSize(file.size))

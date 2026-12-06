@@ -80,6 +80,9 @@ export const useConnectionStore = defineStore('connection', () => {
   // Sube cada vez que el camino hacia alguien puede haber cambiado (canal directo abierto o
   // cerrado, un aparato que se fue). La conversación lo mira para volver a preguntar.
   const routeTick = ref(0)
+  // ¿Tiene el perfil buzón? Con buzón, lo grande sale aunque no haya canal directo (el pilar lo
+  // sube sellado al bucket del perfil), así que la conversación no enseña tope.
+  const profileMailbox = ref(false)
   const queuedDelivered = ref(0)
 
   const connect = async () => {
@@ -139,6 +142,11 @@ export const useConnectionStore = defineStore('connection', () => {
     let cert = null
     try { cert = (await id.getVaultCert?.())?.cert || null } catch (_) {}
     // El sobre lo arma el pilar (`identifyAs`), que le pone el destinatario.
+    // EL TRANSPORTE DEL PERFIL (docs/transporte-del-perfil.md de proxy-client): el TURN y el buzón
+    // salen del cajón `transport` de la bóveda, por el iframe. Sin permiso o sin configurar, el
+    // pilar lo dice con su código y lo grande solo va por canal directo.
+    wsProxyClient.setTransport(id.transport)
+    id.vaultTransport('status').then((s) => { profileMailbox.value = !!s?.mailbox }).catch(() => { profileMailbox.value = false })
     const result = await wsProxyClient.identifyAs({ publickey, sign: (d) => id.signData(d), cert })
     queuedDelivered.value = result?.queued_delivered || 0
     // Si el usuario activó notificaciones, re-registrar la push subscription
@@ -365,7 +373,7 @@ export const useConnectionStore = defineStore('connection', () => {
   return {
     token, pairingCode, refreshPairingCode, redeemPairingCode,
     isConnected, connectionError, wsUrl, nickname, nicknameSet, presenceChannel,
-    myPublickey, queuedDelivered, routeTick,
+    myPublickey, queuedDelivered, routeTick, profileMailbox,
     connect, disconnect, sendSealedTo, sendSealed, encPubOf, pubkeyOfToken, whoIs, setNickname, setPresenceChannel, wsProxyClient,
     KNOWN_PROXIES, setProxyUrl,
     identifyWithVault
