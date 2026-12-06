@@ -418,6 +418,19 @@ class MessengerEngine(
     }
 
     /**
+     * EL MENSAJE YA ESTÁ, PERO SU ARCHIVO NO (dueño, 2026-12-06: «si un video llega a un dispositivo
+     * ya no llega a otro»). El historial se reconcilia entre los aparatos de la cuenta por el respaldo
+     * de la bóveda, y el respaldo no lleva los bytes: si el teléfono recibió el video primero, a la
+     * tablet le llegaba la entrada por el respaldo y, cuando llegaba el video, se descartaba como
+     * repetido. Ahora, si el archivo no está en este aparato, se guarda y se apunta en la entrada.
+     */
+    private fun keepLateFile(pk: String, mid: String, file: JsonObject) {
+        if (mediaFile(mid) != null) return
+        val media = keepFile(mid, file) ?: return
+        update(pk, mid) { e -> e + ("media" to media) }
+    }
+
+    /**
      * What I sent a friend from another device of mine ([copyToOwn]): into their chat as mine and
      * already delivered. Only for a contact of my book; a repeat (queue + live, or the backup) once.
      */
@@ -425,8 +438,8 @@ class MessengerEngine(
         val pk = str(m.payload, "to") ?: return
         if (peers.get(pk)?.let { (it["isContact"] as? JsonPrimitive)?.content == "true" } != true) return
         val mid = str(m.payload, "mid") ?: return
-        if (threads.list(pk).any { str(it, "id") == mid }) return
         val file = m.payload["file"] as? JsonObject
+        if (threads.list(pk).any { str(it, "id") == mid }) { if (file != null) keepLateFile(pk, mid, file); return }
         val clean = sanitizeMessage(str(m.payload, "text") ?: if (file != null) "" else return)
         val media = keepFile(mid, file)
         if (clean.isEmpty() && media == null) return
@@ -455,7 +468,7 @@ class MessengerEngine(
             })
             changed()
             if (active != pk) onNotice(Notice("message", mid, pk, nickname, clean.ifEmpty { str(media, "name") ?: "" }))
-        }
+        } else if (file != null) keepLateFile(pk, mid, file)
         m.fromToken?.let { markOnline(pk, it) }
         runCatching { sendToContact(pk, buildJsonObject { put("type", "DM_ACK"); put("id", mid) }, quiet = true) }.onFailure { onWarn("ack", it) }
     }

@@ -410,12 +410,27 @@ actor MessengerEngine {
         return ["name": .string(name), "mime": .string(mime), "size": .int(Int64(bytes.count))]
     }
 
+    /// EL MENSAJE YA ESTÁ, PERO SU ARCHIVO NO (dueño, 2026-12-06: «si un video llega a un dispositivo
+    /// ya no llega a otro»). El historial se reconcilia entre los aparatos por el respaldo de la bóveda,
+    /// que no lleva los bytes: si otro aparato recibió el video primero, aquí llegaba la entrada por el
+    /// respaldo y el video se descartaba como repetido. Si el archivo no está aquí, se guarda y se apunta.
+    private func keepLateFile(_ pk: String, _ mid: String, _ file: JSON?) {
+        guard var e = threads.list(pk).first(where: { $0["id"]?.string == mid })?.object else { return }
+        let name = e["media"]?["name"]?.string ?? file?["name"]?.string ?? ""
+        if mediaFile(mid, name: name) != nil { return }
+        guard let media = keepFile(mid, file) else { return }
+        e["media"] = media
+        threads.put(pk, .object(e))
+        onChange()
+    }
+
     /// What I sent a friend from another device of mine (`copyToOwn`): into their chat as mine and
     /// already delivered. Only for a contact of my book; a repeat (queue + live, or the backup) once.
     private func onCopy(_ m: SealedSession.Message) {
         guard let pk = m.payload["to"]?.string, (try? peers.get(pk))?["isContact"]?.bool == true,
-              let mid = m.payload["mid"]?.string, !threads.list(pk).contains(where: { $0["id"]?.string == mid }) else { return }
+              let mid = m.payload["mid"]?.string else { return }
         let file = m.payload["file"]
+        if threads.list(pk).contains(where: { $0["id"]?.string == mid }) { if file?.object != nil { keepLateFile(pk, mid, file) }; return }
         guard let text = m.payload["text"]?.string ?? (file?.object != nil ? "" : nil) else { return }
         let clean = Self.sanitizeMessage(text)
         let media = keepFile(mid, file)
@@ -442,7 +457,7 @@ actor MessengerEngine {
             threads.put(pk, .object(e))
             onChange()
             if active != pk { onNotice(Notice(kind: "message", id: mid, fromPubkey: pk, fromNickname: nickname, text: clean.isEmpty ? (media?["name"]?.string ?? "") : clean)) }
-        }
+        } else if file?.object != nil { keepLateFile(pk, mid, file) }
         if let t = m.fromToken { await friends.markOnline(pk, t) }
         try? await sendToContact(pk, ["type": "DM_ACK", "id": .string(mid)], quiet: true)
     }

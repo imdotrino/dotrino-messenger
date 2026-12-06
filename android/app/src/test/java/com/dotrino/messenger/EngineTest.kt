@@ -25,6 +25,7 @@ import kotlinx.serialization.json.buildJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
@@ -166,6 +167,29 @@ class EngineTest {
         phone.engine.sendDM(pc.pubkey, "Me gusta")
         until("the PC gets the answer") { pc.phone.got.contains("DM") }
         until("and the phone's entry is no longer pending") { phone.engine.thread(pc.pubkey).last()["pending"]!!.jsonPrimitive.content == "false" }
+    }
+
+    @Test fun aFileWhoseMessageCameFirstByTheBackupIsStillKept() = runBlocking {
+        val net = Net(); val tabKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val record = recordOf(tabKeys to "Tablet", pcKeys to "PC de casa")
+        val media = java.nio.file.Files.createTempDirectory("media").toFile()
+        val tab = Person(net, "Tab", tabKeys, record, media = media); val pc = Person(net, "PC", pcKeys, record)
+        // The phone got the video first and the vault backup already brought its entry here:
+        // the message, without the bytes.
+        tab.threads.put(pc.pubkey, kotlinx.serialization.json.buildJsonObject {
+            put("id", "m-9"); put("dir", "in"); put("text", "Vista previa 15"); put("ts", 5L)
+            put("media", kotlinx.serialization.json.buildJsonObject { put("name", "v.mp4"); put("mime", "video/mp4"); put("size", 3000) })
+        })
+        assertNull(tab.engine.mediaFile("m-9"))
+        val clip = ByteArray(3000) { (it % 251).toByte() }
+        pc.engine.friends.sendOwn(tab.pubkey, kotlinx.serialization.json.buildJsonObject {
+            put("type", "DM"); put("mid", "m-9"); put("text", "Vista previa 15"); put("ts", 5L)
+            put("file", kotlinx.serialization.json.buildJsonObject { put("name", "v.mp4"); put("mime", "video/mp4"); put("data", java.util.Base64.getEncoder().encodeToString(clip)) })
+        })
+        until("the video is kept even though the message was already there") { tab.engine.mediaFile("m-9") != null }
+        assertTrue(tab.engine.mediaFile("m-9")!!.readBytes().contentEquals(clip))
+        assertEquals("still one entry", 1, tab.engine.thread(pc.pubkey).size)
+        until("and it is acknowledged") { pc.phone.got.contains("DM_ACK") }
     }
 
     @Test fun aRequestIsControlNotChatAndAcceptMakesContactsOnBothSides() = runBlocking {
