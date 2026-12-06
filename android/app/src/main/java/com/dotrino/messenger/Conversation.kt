@@ -26,7 +26,7 @@ class Conversation(
      * not yet drawn: on opening, several rebuilds can come before the first frame, and a rebuild
      * that is never drawn must not lose «go to the last» (it opened at the oldest, 2026-12-05).
      */
-    class Place { var pk: String? = null; var size = -1; var y = 0; var pending = NONE }
+    class Place { var pk: String? = null; var size = -1; var y = 0; var pending = NONE; var arriving = false }
 
     companion object {
         private const val NONE = 0
@@ -76,6 +76,16 @@ class Conversation(
             if (firstUnread != null && str(m, "id") == firstUnread) newSep = newSeparator().also { list.add(it, top = 14) }
             list.add(bubble(m.toMap().mapValues { it.value }), top = 6)
         }
+        // A file on its way in parts: «Receiving a file… N %» at the end, until it is whole.
+        val arriving = e.arriving[pk]
+        if (arriving != null) list.add(LinearLayout(a).apply {
+            gravity = Gravity.START; tag = "msg-arriving"
+            addView(a.label(t("conv.arriving", "pct" to (arriving.got * 100 / arriving.of).toString()), 14f, a.col(R.color.m_muted)).apply {
+                setTypeface(typeface, android.graphics.Typeface.ITALIC)
+                background = rounded(a.col(R.color.m_card), a.px(18), 0, 0)
+                setPadding(a.px(14), a.px(10), a.px(14), a.px(10))
+            })
+        }, top = 6)
         val scroll = ScrollView(a).apply { addView(list); isFillViewport = true }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         // It opens at the first unread (with everything read, at the last); when something new
@@ -88,8 +98,9 @@ class Conversation(
         val sep = newSep
         val opening = place.pk != pk
         if (opening) { place.pending = if (sep != null) AT_NEW else AT_LAST; place.y = 0 }
-        else if (thread.size > place.size) place.pending = AT_LAST
-        place.pk = pk; place.size = thread.size
+        // Something new follows the last: a message, or the «receiving» bubble appearing at the end.
+        if (!opening && (thread.size > place.size || (arriving != null && !place.arriving))) place.pending = AT_LAST
+        place.pk = pk; place.size = thread.size; place.arriving = arriving != null
         // Registered on the WINDOW's observer only while this ScrollView is in it (dueño, 2026-12-05,
         // tablet: «siempre se abre en el tope»). Added before attaching, the listener moved to the
         // window's observer, and if this build was replaced before its first frame its own

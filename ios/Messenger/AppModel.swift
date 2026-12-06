@@ -45,6 +45,8 @@ final class AppModel: ObservableObject {
     /// before it and the scroll starts there (owner, 2026-12-04). Nil when everything was read.
     @Published var firstUnread: String?
     @Published var compat: [String: String] = [:]
+    /// What is arriving in parts, per chat («receiving a file… N %»).
+    @Published var arriving: [String: MessengerEngine.Arriving] = [:]
     @Published var profileKey: String?
     /// The profile as the web topbar shows it: its name and its avatar (photo or identicon).
     @Published var topbarProfile: DotrinoTopbarProfile?
@@ -188,6 +190,7 @@ final class AppModel: ObservableObject {
         code = await e.pairingCode
         requests = await e.requests()
         compat = await e.peerCompat
+        arriving = await e.arriving
         var list: [Contact] = []
         for c in await e.contacts() {
             guard let pk = c["publickey"]?.string else { continue }

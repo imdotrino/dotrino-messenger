@@ -87,6 +87,10 @@ actor MessengerEngine {
     private var offs: [() -> Void] = []
 
     private(set) var peerCompat: [String: String] = [:]
+    /// A file on its way in parts, per chat (the contact's account, or my device): «receiving… N %».
+    struct Arriving: Sendable, Equatable { let id: String; let got: Int; let of: Int }
+    private(set) var arriving: [String: Arriving] = [:]
+    private var arrivingThread: [String: String] = [:]
     var active: String?
 
     private var onChange: @Sendable () -> Void = {}
@@ -131,9 +135,27 @@ actor MessengerEngine {
     func start() async {
         await installHooks()
         offs.append(transport.onMessage { [weak self] m in Task { await self?.handle(m) } })
+        offs.append(transport.onIncoming { [weak self] a in Task { await self?.onArriving(a) } })
         offs.append(transport.onOnline { [weak self] in Task { await self?.whenOnline() } })
         offs.append(transport.onPeerGone { [weak self] t in Task { await self?.peerGone(t) } })
         if transport.isOnline { Task { await whenOnline() } }
+    }
+
+    /// LO QUE ESTÁ LLEGANDO (dueño, 2026-12-05: «si está sincronizando algo, no debería aparecer en
+    /// el chat algo como (...)?»). Who it is from, as a message (`Friends.sender`): a stranger shows nothing.
+    private func onArriving(_ a: SealedSession.Arriving) async {
+        let key: String
+        if let k = arrivingThread[a.id] { key = k } else {
+            guard let who = await friends.sender(a), let k = who.own?.pub ?? who.contact?["publickey"]?.string else { return }
+            arrivingThread[a.id] = k; key = k
+        }
+        if a.done || a.failed {
+            arrivingThread[a.id] = nil
+            if arriving[key]?.id == a.id { arriving[key] = nil; changed() }
+            return
+        }
+        arriving[key] = Arriving(id: a.id, got: a.got, of: a.of)
+        changed()
     }
 
     private func peerGone(_ t: String) async { greeted.remove(t); await friends.markOffline(t) }

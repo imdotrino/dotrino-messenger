@@ -264,10 +264,22 @@ struct ConversationView: View {
                             if msg.id == m.firstUnread { newSeparator.id("new-sep") }
                             bubble(msg).id(msg.id)
                         }
+                        // A file on its way in parts: at the end, until it is whole.
+                        if let a = m.arriving[pk] {
+                            Text(t("conv.arriving", ["pct": "\(a.got * 100 / a.of)"]))
+                                .italic().foregroundColor(Palette.muted)
+                                .padding(.horizontal, 14).padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 18).fill(Palette.card))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("msg-arriving").id("msg-arriving")
+                        }
                     }.padding(12)
                 }
                 .onAppear { place(proxy) }
                 .onChange(of: m.messages.count) { _ in place(proxy) }
+                .onChange(of: m.arriving[pk] != nil) { on in
+                    if on { DispatchQueue.main.async { proxy.scrollTo("msg-arriving", anchor: .bottom) } }
+                }
             }
             if let error { Text(error).font(.footnote).foregroundColor(Palette.danger).padding(.horizontal) }
             if !canWrite {

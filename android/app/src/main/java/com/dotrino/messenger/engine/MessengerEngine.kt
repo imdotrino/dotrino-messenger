@@ -122,8 +122,36 @@ class MessengerEngine(
         }
     }
 
+    /** A file on its way in parts, per chat: what it is and how far it got («receiving… N %»). */
+    data class Arriving(val id: String, val got: Int, val of: Int)
+
+    /** What is arriving in parts, by chat (the contact's account, or my device). */
+    @Volatile var arriving: Map<String, Arriving> = emptyMap()
+        private set
+    private val arrivingThread = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * LO QUE ESTÁ LLEGANDO (dueño, 2026-12-05: «si está sincronizando algo, no debería aparecer en
+     * el chat algo como (...)?»). Who it is from, as a message ([Friends.sender]): a stranger shows nothing.
+     */
+    private suspend fun onArriving(a: SealedSession.Arriving) {
+        val key = arrivingThread[a.id] ?: run {
+            val who = friends.sender(a) ?: return
+            val k = who.own?.pub ?: who.contact?.let { str(it, "publickey") } ?: return
+            arrivingThread[a.id] = k; k
+        }
+        if (a.done || a.failed) {
+            arrivingThread.remove(a.id)
+            if (arriving[key]?.id == a.id) { arriving = arriving - key; changed() }
+            return
+        }
+        arriving = arriving + (key to Arriving(a.id, a.got, a.of))
+        changed()
+    }
+
     fun start() {
         offs += transport.onMessage { m -> scope.launch { runCatching { handle(m) }.onFailure { onWarn("handling a message", it) } } }
+        offs += transport.onIncoming { a -> scope.launch { runCatching { onArriving(a) }.onFailure { onWarn("a message on its way", it) } } }
         offs += transport.onOnline { scope.launch { whenOnline() } }
         offs += transport.onPeerGone { t -> scope.launch { friends.markOffline(t); greeted.remove(t); changed() } }
         if (transport.isOnline) scope.launch { whenOnline() }

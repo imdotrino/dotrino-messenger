@@ -68,6 +68,7 @@ class EngineTest {
             val token = "T-$name"
             val sealing = IdentitySealing(profile, "messenger")
             val listeners = CopyOnWriteArrayList<(SealedSession.Message) -> Unit>()
+            val arriving = CopyOnWriteArrayList<(SealedSession.Arriving) -> Unit>()
             init { byToken[token] = this }
             private suspend fun deliverTo(to: Phone, payload: JsonObject, keys: List<String>) {
                 val env = sealing.seal(payload, keys.ifEmpty { listOf(to.profile.encPub) })
@@ -104,6 +105,7 @@ class EngineTest {
             override suspend fun redeemPairingCode(code: String) = codes.remove(code) ?: throw ProxyConnection.ProxyError("bad code", "pair-invalid")
             override val isOnline = true
             override fun onMessage(l: (SealedSession.Message) -> Unit): () -> Unit { listeners.add(l); return { listeners.remove(l) } }
+            override fun onIncoming(l: (SealedSession.Arriving) -> Unit): () -> Unit { arriving.add(l); return { arriving.remove(l) } }
             override fun onOnline(l: () -> Unit): () -> Unit = {}
             override fun onPeerGone(l: (String) -> Unit): () -> Unit = {}
         }
@@ -280,6 +282,24 @@ class EngineTest {
         val e = pc.engine.thread(ana.pubkey).single()
         assertEquals("out", e["dir"]!!.jsonPrimitive.content)
         assertTrue("no notice for my own message", pc.notices.none { it.fromPubkey == ana.pubkey })
+    }
+
+    @Test fun whatIsArrivingInPartsShowsInItsChatUntilItIsWhole() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val record = recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa")
+        val phone = Person(net, "Tel", phoneKeys, record)
+        fun part(got: Int, done: Boolean = false, failed: Boolean = false, enc: String = pcKeys.encPub) =
+            phone.phone.arriving.forEach { it(SealedSession.Arriving(null, pcKeys.publickey, enc, "f1", got, 4, done, failed)) }
+        part(1)
+        until("the PC's chat shows it arriving") { phone.engine.arriving[pcKeys.publickey]?.got == 1 }
+        part(3)
+        until("and how far it got") { phone.engine.arriving[pcKeys.publickey]?.got == 3 }
+        part(4, done = true)
+        until("whole: the notice goes") { phone.engine.arriving.isEmpty() }
+        // Sealed with a key the record does not give that device: not shown.
+        part(1, enc = SoftKeys().encPub)
+        kotlinx.coroutines.delay(200)
+        assertTrue("an impostor shows nothing", phone.engine.arriving.isEmpty())
     }
 
     @Test fun aContactIsTheirAccountAndEveryDeviceGetsTheMessage() = runBlocking {

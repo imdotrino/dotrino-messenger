@@ -55,6 +55,7 @@ final class EngineTests: XCTestCase {
         }
         var isOnline: Bool { true }
         func onMessage(_ l: @escaping (SealedSession.Message) -> Void) -> () -> Void { let k = UUID(); listeners[k] = l; return { [weak self] in self?.listeners[k] = nil } }
+        func onIncoming(_ l: @escaping (SealedSession.Arriving) -> Void) -> () -> Void { {} }
         func onOnline(_ l: @escaping () -> Void) -> () -> Void { {} }
         func onPeerGone(_ l: @escaping (String) -> Void) -> () -> Void { {} }
     }
