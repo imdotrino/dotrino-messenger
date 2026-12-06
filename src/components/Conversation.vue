@@ -181,6 +181,10 @@ onUnmounted(freeMedia)
 /** @param {string} mime */
 const fileIcon = (mime) => /^image\//.test(mime) ? '🖼' : /^video\//.test(mime) ? '🎞' : /^audio\//.test(mime) ? '🎵' : /pdf$/.test(mime) ? '📕' : '📄'
 
+// Lo que está llegando en partes de este chat (threadsStore.incoming): «recibiendo… 40 %».
+const arriving = computed(() => (c.value ? threads.incoming[c.value.publickey] : null) || null)
+watch(() => !!arriving.value, (on) => { if (on) scrollDown() })
+
 const scrollDown = () => nextTick(() => {
   if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
 })
@@ -407,6 +411,12 @@ const grouped = computed(() => {
           </div>
         </div>
       </template>
+      <div v-if="arriving" class="msg in" data-testid="msg-arriving">
+        <div class="bubble arriving">
+          <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          {{ t.conv.arriving.replace('{pct}', String(Math.floor(arriving.got * 100 / arriving.of))) }}
+        </div>
+      </div>
     </div>
 
     <p v-if="noDevices" class="no-devices" role="status" data-testid="no-devices">{{ t.conv.noDevices }}</p>
@@ -619,6 +629,12 @@ const grouped = computed(() => {
 .photo.sized img { width: 100%; height: 100%; max-width: none; max-height: none; }
 .photo-coming { background: color-mix(in srgb, currentColor 12%, transparent); cursor: default; }
 .older { text-align: center; font-size: 12px; color: var(--muted); padding: 6px 0; }
+.arriving { color: var(--muted); font-style: italic; display: flex; align-items: center; gap: 8px; }
+.dots { display: inline-flex; gap: 3px; }
+.dots i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .3; animation: dot 1.2s infinite; }
+.dots i:nth-child(2) { animation-delay: .2s; }
+.dots i:nth-child(3) { animation-delay: .4s; }
+@keyframes dot { 0%, 60%, 100% { opacity: .3; } 30% { opacity: 1; } }
 .photo-missing { font-size: 13px; opacity: 0.7; padding: 4px 0; }
 .waits { font-size: 11px; opacity: 0.8; margin-top: 2px; }
 .file-chip {

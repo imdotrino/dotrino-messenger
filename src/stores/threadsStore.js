@@ -585,6 +585,41 @@ export const useThreadsStore = defineStore('threads', () => {
     }
   }
 
+  // LO QUE ESTÁ LLEGANDO (dueño, 2026-12-05: «si está sincronizando algo, no debería aparecer en
+  // el chat algo como (...)?»). Un archivo grande llega en partes y el mensaje solo aparece con la
+  // última: mientras tanto, el chat de quien lo manda enseña «recibiendo…» con cuánto va.
+  // Quién es se resuelve como un mensaje (`friends.authenticate`): un extraño no enseña nada.
+  /** @type {import('vue').Ref<Record<string, { id: string, got: number, of: number }>>} */
+  const incoming = ref({})
+  /** @type {Map<string, Promise<string | null>>} el hilo de cada mensaje en partes, resuelto una vez */
+  const incomingThread = new Map()
+  /**
+   * @param {string} fromToken
+   * @param {{ id: string, got: number, of: number, done?: boolean, failed?: boolean }} p
+   * @param {any} meta
+   */
+  const handleIncomingProgress = async (fromToken, p, meta = {}) => {
+    let thread = incomingThread.get(p.id)
+    if (!thread) {
+      thread = friends.authenticate(fromToken, meta).then((who) => {
+        if (!who) return null
+        if (who.own) return who.own.pub
+        return who.contact ? who.contact.publickey : null
+      })
+      incomingThread.set(p.id, thread)
+    }
+    const key = await thread
+    if (p.done || p.failed) {
+      incomingThread.delete(p.id)
+      if (key && incoming.value[key]?.id === p.id) {
+        const { [key]: _gone, ...rest } = incoming.value
+        incoming.value = rest
+      }
+      return
+    }
+    if (key) incoming.value = { ...incoming.value, [key]: { id: p.id, got: p.got, of: p.of } }
+  }
+
   /** Their version (§14): noted, not blocking — talking to a version that does not understand looks like silence. */
   friendHooks.onProfile = (pubkey, payload) => {
     const mismatch = checkPeer(payload?.v)
@@ -881,7 +916,7 @@ export const useThreadsStore = defineStore('threads', () => {
     ownDevices, ownThreads, ownOf, refreshOwnDevices,
     files, readingFiles, loadFiles, loadOlder, hasOlder, routeOf, forgetToken,
     setActive, sendDM, sendFile, flushOutbox, markThreadRead,
-    handleIncoming, sendHelloTo, sendContactRequest,
+    handleIncoming, incoming, handleIncomingProgress, sendHelloTo, sendContactRequest,
     askRatingsAbout, load,
     requests, acceptRequest, dismissRequest
   }

@@ -336,6 +336,9 @@ export const useConnectionStore = defineStore('connection', () => {
     wsProxyClient.on('message', (fromToken, payload, meta) => {
       import('./threadsStore.js').then(m => m.useThreadsStore().handleIncoming(fromToken, payload, meta || {})).catch(() => {})
     })
+    wsProxyClient.on('incoming', (fromToken, progress, meta) => {
+      import('./threadsStore.js').then(m => m.useThreadsStore().handleIncomingProgress(fromToken, progress, meta || {})).catch(() => {})
+    })
     wsProxyClient.on('peer_disconnected', (peerToken) => {
       import('./contactsStore.js').then(m => m.useContactsStore().markOffline(peerToken)).catch(() => {})
       import('./threadsStore.js').then(m => m.useThreadsStore().forgetToken(peerToken)).catch(() => {})

@@ -160,9 +160,12 @@ test('un amigo le manda una foto al otro, byte a byte', async () => {
     const t0 = Date.now()
     await beto.page.getByTestId('file-input').setInputFiles({ name: 'foto.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
 
+    // Mientras llegan las partes, el chat de Ana enseña «recibiendo…» con cuánto va.
+    await expect(ana.page.getByTestId('msg-arriving')).toBeVisible({ timeout: WAIT })
     const received = ana.page.getByTestId('msg-in').filter({ hasText: caption })
     const img = received.getByTestId('msg-image').locator('img')
     await expect(img).toBeVisible({ timeout: WAIT })
+    await expect(ana.page.getByTestId('msg-arriving'), 'al llegar entera, el aviso se va').toBeHidden()
     console.log(`photo of ${(png.length * 0.75 / 1048576).toFixed(1)} MB delivered in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
     expect(await img.getAttribute('src'), 'llegan los mismos bytes, sin recomprimir').toBe(`data:image/png;base64,${png}`)
 
