@@ -149,12 +149,45 @@ actor MessengerEngine {
             guard let who = await friends.sender(a), let k = who.own?.pub ?? who.contact?["publickey"]?.string else { return }
             arrivingThread[a.id] = k; key = k
         }
+        // CADA AVISO VA EN SU Task y el actor se reentra en el `await` de arriba: llegan aquí
+        // desordenados (dueño, 2026-12-06: «Recibiendo un archivo… 66 %» pegado debajo de un video
+        // que ya había llegado). Lo terminado se recuerda y no vuelve, y el aviso no retrocede.
         if a.done || a.failed {
+            noteDone(a.id)
             arrivingThread[a.id] = nil
             if arriving[key]?.id == a.id { arriving[key] = nil; changed() }
             return
         }
+        if arrivingDone.contains(a.id) { return }
+        if let cur = arriving[key], cur.id == a.id, cur.got >= a.got { return }
         arriving[key] = Arriving(id: a.id, got: a.got, of: a.of)
+        changed()
+        // Lo que deja de recibir partes no se queda «recibiendo» para siempre: dotrino-native solo
+        // caduca un mensaje a medias cuando llega OTRA parte.
+        let (id, got) = (a.id, a.got)
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(MessengerEngine.arrivingStallSeconds * 1_000_000_000))
+            await self?.forgetIfStalled(key: key, id: id, got: got)
+        }
+    }
+
+    /// Los mensajes en partes ya terminados (llegaron o fallaron), los últimos 256.
+    private var arrivingDone = Set<String>()
+    private var arrivingDoneOrder: [String] = []
+    static let arrivingStallSeconds: Double = 5 * 60
+
+    private func noteDone(_ id: String) {
+        guard arrivingDone.insert(id).inserted else { return }
+        arrivingDoneOrder.append(id)
+        if arrivingDoneOrder.count > 256 { arrivingDone.remove(arrivingDoneOrder.removeFirst()) }
+    }
+
+    private func forgetIfStalled(key: String, id: String, got: Int) {
+        guard let cur = arriving[key], cur.id == id, cur.got == got else { return }
+        noteDone(id)
+        arrivingThread[id] = nil
+        arriving[key] = nil
+        print("[messenger] a file stopped arriving at part \(got)")
         changed()
     }
 

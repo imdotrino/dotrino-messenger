@@ -111,12 +111,12 @@ class EngineTest {
         }
     }
 
-    private class Person(net: Net, name: String, keys: SoftKeys = SoftKeys(), acta: JsonObject? = null, pinned: String = MessengerEngine.DOTRINO_ACCOUNT, media: java.io.File? = null) {
+    private class Person(net: Net, name: String, keys: SoftKeys = SoftKeys(), acta: JsonObject? = null, pinned: String = MessengerEngine.DOTRINO_ACCOUNT, media: java.io.File? = null, stallMs: Long = 300_000) {
         val phone = net.Phone(name, keys, acta)
         val kv: Kv = MemoryKv()
         val threads = MemoryThreads()
         val peers = PeerBook(PeerBook.MemoryStorage(), phone.profile)
-        val engine = MessengerEngine(phone, phone.profile, peers, threads, kv, "0.3.0", pinnedAccount = pinned, mediaDir = media).also { it.nickname = name; it.start() }
+        val engine = MessengerEngine(phone, phone.profile, peers, threads, kv, "0.3.0", pinnedAccount = pinned, mediaDir = media, arrivingStallMs = stallMs).also { it.nickname = name; it.start() }
         /** The contacts, without the fixed one (Dotrino). */
         suspend fun people() = engine.contacts().filterNot { engine.isPinned(it["publickey"]!!.jsonPrimitive.content) }
         val notices = CopyOnWriteArrayList<MessengerEngine.Notice>()
@@ -300,6 +300,44 @@ class EngineTest {
         part(1, enc = SoftKeys().encPub)
         kotlinx.coroutines.delay(200)
         assertTrue("an impostor shows nothing", phone.engine.arriving.isEmpty())
+    }
+
+    /**
+     * LOS AVISOS DE UNA PARTE LLEGAN DESORDENADOS (dueño, 2026-12-06: «Recibiendo un archivo… 66 %»
+     * pegado debajo de un video que ya había llegado). Cada aviso se atiende en su corrutina: el de
+     * una parte vieja puede terminar después del de «entero», y no puede volver a poner el aviso.
+     */
+    @Test fun aLateNoticeOfAPartDoesNotBringBackWhatAlreadyArrived() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val record = recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa")
+        val phone = Person(net, "Tel", phoneKeys, record)
+        fun part(id: String, got: Int, done: Boolean = false) =
+            phone.phone.arriving.forEach { it(SealedSession.Arriving(null, pcKeys.publickey, pcKeys.encPub, id, got, 6, done, false)) }
+        // «entero» primero y la parte 4 después: lo que pasa cuando la corrutina de la 4 se retrasa.
+        part("v1", 6, done = true)
+        part("v1", 4)
+        kotlinx.coroutines.delay(300)
+        assertTrue("a file that arrived does not show as arriving", phone.engine.arriving.isEmpty())
+        // Y una ráfaga de las seis a la vez, con la última diciendo «entero».
+        for (g in 1..5) part("v2", g)
+        part("v2", 6, done = true)
+        kotlinx.coroutines.delay(300)
+        assertTrue("after a burst, nothing stays arriving", phone.engine.arriving.isEmpty())
+        // El aviso no retrocede: la 5 y luego la 3 dejan 5.
+        part("v3", 5); part("v3", 3)
+        until("it shows the furthest part") { phone.engine.arriving[pcKeys.publickey]?.got == 5 }
+        kotlinx.coroutines.delay(200)
+        assertEquals(5, phone.engine.arriving[pcKeys.publickey]?.got)
+    }
+
+    /** Lo que deja de recibir partes no se queda «recibiendo» para siempre: pasado el plazo sin avanzar, se quita. */
+    @Test fun whatStopsArrivingStopsShowingAsArriving() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val phone = Person(net, "Tel", phoneKeys, recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa"), stallMs = 300)
+        val warns = CopyOnWriteArrayList<String>(); phone.engine.onWarn = { w, _ -> warns.add(w) }
+        phone.phone.arriving.forEach { it(SealedSession.Arriving(null, pcKeys.publickey, pcKeys.encPub, "s1", 2, 3, false, false)) }
+        until("it shows arriving") { phone.engine.arriving[pcKeys.publickey]?.got == 2 }
+        until("and after the stall it goes, said in the log") { phone.engine.arriving.isEmpty() && warns.any { it.contains("stopped arriving") } }
     }
 
     @Test fun aContactIsTheirAccountAndEveryDeviceGetsTheMessage() = runBlocking {

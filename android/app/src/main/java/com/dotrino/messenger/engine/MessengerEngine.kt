@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -53,10 +54,14 @@ class MessengerEngine(
      * the thread goes to the vault backup, and a video does not belong there. null = files are not kept.
      */
     private val mediaDir: java.io.File? = null,
+    /** Lo que no avanza en este plazo deja de enseñarse como «recibiendo»: el de dotrino-native. */
+    private val arrivingStallMs: Long = com.dotrino.sdk.MessageParts.IDLE_MS,
 ) {
     companion object {
         const val PROTOCOL = 2
         const val MAX_THREAD = 1000
+        /** Cuántos mensajes en partes ya terminados se recuerdan, para que un aviso tardío no los reviva. */
+        const val ARRIVING_DONE_MAX = 256
 
         /**
          * THE DOTRINO ACCOUNT: a fixed contact of every messenger, like the PWA's
@@ -140,13 +145,49 @@ class MessengerEngine(
             val k = who.own?.pub ?: who.contact?.let { str(it, "publickey") } ?: return
             arrivingThread[a.id] = k; k
         }
-        if (a.done || a.failed) {
-            arrivingThread.remove(a.id)
-            if (arriving[key]?.id == a.id) { arriving = arriving - key; changed() }
-            return
+        // CADA AVISO SE ATIENDE EN SU CORRUTINA, así que llegan aquí desordenados (dueño, 2026-12-06:
+        // «Recibiendo un archivo… 66 %» pegado debajo de un video que ya había llegado). Uno de una
+        // parte vieja puede terminar después del de «entero»: lo terminado se recuerda y no vuelve,
+        // y el aviso no retrocede. Todo bajo un candado: leer y escribir `arriving` va junto.
+        synchronized(arrivingDone) {
+            if (a.done || a.failed) {
+                arrivingDone[a.id] = true
+                arrivingThread.remove(a.id)
+                if (arriving[key]?.id != a.id) return
+                arriving = arriving - key
+            } else {
+                if (arrivingDone.containsKey(a.id)) return
+                val cur = arriving[key]
+                if (cur?.id == a.id && cur.got >= a.got) return
+                arriving = arriving + (key to Arriving(a.id, a.got, a.of))
+            }
         }
-        arriving = arriving + (key to Arriving(a.id, a.got, a.of))
         changed()
+        if (!a.done && !a.failed) forgetIfStalled(key, a.id, a.got)
+    }
+
+    /** Los mensajes en partes que ya terminaron (llegaron o fallaron): los últimos [ARRIVING_DONE_MAX]. */
+    private val arrivingDone = object : LinkedHashMap<String, Boolean>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > ARRIVING_DONE_MAX
+    }
+
+    /**
+     * Lo que deja de recibir partes no se queda «recibiendo» para siempre. dotrino-native solo da
+     * por caducado un mensaje a medias cuando llega OTRA parte, y si no llega ninguna nadie lo dice.
+     * Pasado el mismo plazo sin avanzar, se quita el aviso y se dice en el log.
+     */
+    private fun forgetIfStalled(key: String, id: String, got: Int) {
+        scope.launch {
+            delay(arrivingStallMs)
+            val gone = synchronized(arrivingDone) {
+                val cur = arriving[key]
+                if (cur?.id != id || cur.got != got) return@synchronized false
+                arrivingDone[id] = true
+                arriving = arriving - key
+                true
+            }
+            if (gone) { arrivingThread.remove(id); onWarn("a file stopped arriving at part $got", null); changed() }
+        }
     }
 
     fun start() {
