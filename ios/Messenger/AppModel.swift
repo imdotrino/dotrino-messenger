@@ -26,7 +26,8 @@ final class AppModel: ObservableObject {
     }
     /// A file that arrived: name, type and where the engine kept it (nil = not kept).
     struct Media: Equatable { let name: String; let mime: String; let url: URL? }
-    struct Message: Identifiable, Equatable { let id: String; let mine: Bool; let text: String; let ts: Int64; let pending: Bool; var media: Media? = nil }
+    /// `from`: where it comes from (a console of my PC); `quote`: in an answer, the message it answers, in one line.
+    struct Message: Identifiable, Equatable { let id: String; let mine: Bool; let text: String; let ts: Int64; let pending: Bool; var media: Media? = nil; var from: String? = nil; var quote: String? = nil }
 
     @Published var problem: String?
     /// There is no profile yet: it is made or adopted HERE (no other app is needed).
@@ -209,11 +210,14 @@ final class AppModel: ObservableObject {
         }
         devices = mine
         if let pk = open {
-            messages = await e.thread(pk).map { m in
+            let thread = await e.thread(pk)
+            let byId = Dictionary(thread.compactMap { m in m["id"]?.string.map { ($0, m) } }, uniquingKeysWith: { a, _ in a })
+            messages = thread.map { m in
                 let id = m["id"]?.string ?? UUID().uuidString
                 let media = m["media"].flatMap { md in md["name"]?.string.map { Media(name: $0, mime: md["mime"]?.string ?? "", url: e.mediaFile(id, name: $0)) } }
                 return Message(id: id, mine: m["dir"]?.string == "out", text: m["text"]?.string ?? "",
-                               ts: m["ts"]?.int ?? 0, pending: m["pending"]?.bool ?? false, media: media)
+                               ts: m["ts"]?.int ?? 0, pending: m["pending"]?.bool ?? false, media: media,
+                               from: m["from"]?.string, quote: m["re"]?.string.flatMap { byId[$0] }.flatMap { Self.preview($0) })
             }
         }
     }
@@ -239,7 +243,8 @@ final class AppModel: ObservableObject {
         await refresh()
     }
 
-    func send(_ text: String) async throws { guard let pk = open else { return }; try await engine?.sendDM(pk, text) }
+    /// `re`: the message it answers («Responder»).
+    func send(_ text: String, re: String? = nil) async throws { guard let pk = open else { return }; try await engine?.sendDM(pk, text, re: re) }
     func canWrite(_ pk: String) async -> Bool { await engine?.canWrite(pk) ?? false }
     func isPinned(_ pk: String) -> Bool { engine?.isPinned(pk) ?? false }
     func accept(_ pk: String) async { await engine?.acceptRequest(pk) }

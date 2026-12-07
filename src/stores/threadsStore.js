@@ -107,7 +107,9 @@ function mergeThreads (local, remote) {
  *
  *   CONTACT_REQUEST / CONTACT_ACCEPT          friend requests: handled by @dotrino/profile/friends
  *   HELLO           { nickname, v, card? }   presence between contacts (token + nickname)
- *   DM              { text, ts, mid, file? }  a chat message — only from a contact. `file` is
+ *   DM              { text, ts, mid, file?, re?, ctx? }  a chat message — only from a contact. `re`
+ *                                            is the mid it answers; `ctx.title`, where it comes from
+ *                                            (a console of my PC, dotrino-terminal). `file` is
  *                                            { name, mime, data (base64), w, h }, sent as is;
  *                                            `text` is its caption
  *   DM_ACK          { id }
@@ -328,17 +330,19 @@ export const useThreadsStore = defineStore('threads', () => {
   /**
    * @param {string} pubkey
    * @param {string} text
+   * @param {string | null} [re] el mensaje al que contesta («Responder», dueño 2026-12-06): viaja como
+   *   `re: <mid>`, y la consola del PC que mandó ese mensaje recibe la respuesta tecleada (dotrino-terminal).
    */
-  const sendDM = async (pubkey, text) => {
+  const sendDM = async (pubkey, text, re = null) => {
     const trimmed = sanitizeMessage(text)
     if (!trimmed) return
     if (!contacts.findByPubkey(pubkey) && !ownOf(pubkey)) throw new Error('Unknown contact')
 
     /** @type {ThreadEntry} */
-    const entry = { id: crypto.randomUUID(), dir: 'out', text: trimmed, ts: Date.now(), pending: true }
+    const entry = { id: crypto.randomUUID(), dir: 'out', text: trimmed, ts: Date.now(), pending: true, ...(re ? { re } : {}) }
     append(pubkey, entry)
-    await deliver({ pubkey, entryId: entry.id, text: trimmed, ts: entry.ts })
-    copyToOwn(pubkey, { mid: entry.id, text: trimmed, ts: entry.ts })
+    await deliver({ pubkey, entryId: entry.id, text: trimmed, ts: entry.ts, ...(re ? { re } : {}) })
+    copyToOwn(pubkey, { mid: entry.id, text: trimmed, ts: entry.ts, ...(re ? { re } : {}) })
   }
 
   /**
@@ -348,7 +352,7 @@ export const useThreadsStore = defineStore('threads', () => {
    * sin timbre: en vivo si está conectado, y si no, en la cola de 24 h. El otro la pone en el
    * chat como mía (`DM_COPY`). A mis propios aparatos no se copia: esa conversación ya es entre ellos.
    * @param {string} pubkey el amigo
-   * @param {{ mid: string, text: string, ts: number, file?: ChatFile }} msg
+   * @param {{ mid: string, text: string, ts: number, file?: ChatFile, re?: string }} msg
    */
   const copyToOwn = (pubkey, msg) => {
     if (ownOf(pubkey)) return
@@ -468,7 +472,7 @@ export const useThreadsStore = defineStore('threads', () => {
       const e = (threads.value[item.pubkey] || []).find(x => x.id === item.entryId)
       if (!e || !e.pending) return
       try {
-        await sendToContact(item.pubkey, { type: 'DM', text: item.text, ts: item.ts, mid: item.entryId }, { queue: true })
+        await sendToContact(item.pubkey, { type: 'DM', text: item.text, ts: item.ts, mid: item.entryId, ...(item.re ? { re: item.re } : {}) }, { queue: true })
       } catch (err) {
         console.warn('[messenger] unacknowledged DM could not be queued, will retry:', asError(err).code || '', asError(err).message)
         if (!outbox.value.some(x => x.entryId === item.entryId)) outbox.value.push(item)
@@ -486,7 +490,7 @@ export const useThreadsStore = defineStore('threads', () => {
       // Si va en vivo (el contacto está conectado) hay que vigilar el acuse; si no, ya va a la
       // cola. Si no se sabe por dónde va, se vigila: reencolar de más lo descarta el otro lado.
       const live = !item.file && (await routeOf(item.pubkey).catch(() => 'unknown')) !== 'offline'
-      await sendToContact(item.pubkey, { type: 'DM', text: item.text, ts: item.ts, mid: item.entryId, ...(item.file ? { file: item.file } : {}) })
+      await sendToContact(item.pubkey, { type: 'DM', text: item.text, ts: item.ts, mid: item.entryId, ...(item.file ? { file: item.file } : {}), ...(item.re ? { re: item.re } : {}) })
       // Un archivo también se da por entregado con el acuse: va en partes, y si la otra punta
       // se va a mitad, no llega entero aunque aquí todo saliera.
       if (item.file) await updateEntry(item.pubkey, item.entryId, { waits: null })
@@ -719,6 +723,9 @@ export const useThreadsStore = defineStore('threads', () => {
     const mid = typeof payload.mid === 'string' ? payload.mid : crypto.randomUUID()
     const ts = Number(payload.ts) || Date.now()
     const pubkey = contact.publickey
+    const re = typeof payload.re === 'string' && payload.re && payload.re.length <= 64 ? payload.re : null
+    // De dónde viene (una consola de mi PC, `ctx.title`): se enseña encima de la burbuja.
+    const from = typeof payload.ctx?.title === 'string' ? payload.ctx.title.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80) : ''
     // Nace leído si su conversación está abierta y la ventana a la vista: si no,
     // el contador subiría con el mensaje delante de los ojos del usuario.
     const read = activePubkey.value === pubkey &&
@@ -726,7 +733,7 @@ export const useThreadsStore = defineStore('threads', () => {
     // El mismo mensaje puede llegar dos veces (cola offline + en vivo): una vez basta.
     if (!(threads.value[pubkey] || []).some(e => e.id === mid)) {
       if (file) await saveFile(pubkey, mid, file)
-      append(pubkey, { id: mid, dir: 'in', text: cleanText, ts, queued: !!meta.queued, queuedAt: meta.queuedAt || null, ...(file ? { file: { name: file.name, mime: file.mime, size: file.size, w: file.w, h: file.h } } : {}), ...(read ? { _read: true } : {}) })
+      append(pubkey, { id: mid, dir: 'in', text: cleanText, ts, queued: !!meta.queued, queuedAt: meta.queuedAt || null, ...(file ? { file: { name: file.name, mime: file.mime, size: file.size, w: file.w, h: file.h } } : {}), ...(re ? { re } : {}), ...(from ? { from } : {}), ...(read ? { _read: true } : {}) })
       notify('message', {
         id: mid,
         fromPubkey: pubkey,

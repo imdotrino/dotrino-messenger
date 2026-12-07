@@ -26,7 +26,16 @@ class Conversation(
      * not yet drawn: on opening, several rebuilds can come before the first frame, and a rebuild
      * that is never drawn must not lose «go to the last» (it opened at the oldest, 2026-12-05).
      */
-    class Place { var pk: String? = null; var size = -1; var y = 0; var pending = NONE; var arriving = false }
+    class Place {
+        var pk: String? = null; var size = -1; var y = 0; var pending = NONE; var arriving = false
+        /** The message being answered («Responder»), and what is typed: a rebuild must not lose them. */
+        var replyTo: String? = null; var draft = ""
+    }
+
+    /** The thread by id, for the quote of an answer. */
+    private var byId: Map<String, kotlinx.serialization.json.JsonObject> = emptyMap()
+    /** Shows (or hides, with null) «Replying to …» over the composer, without rebuilding the screen. */
+    private var showReply: (String?) -> Unit = {}
 
     companion object {
         private const val NONE = 0
@@ -67,6 +76,9 @@ class Conversation(
 
         val list = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(a.px(12), a.px(12), a.px(12), a.px(12)) }
         val thread = e.thread(pk)
+        byId = thread.associateBy { str(it, "id") }
+        if (place.pk != pk) { place.replyTo = null; place.draft = "" }
+        if (place.replyTo != null && place.replyTo !in byId) place.replyTo = null
         if (thread.isEmpty()) {
             list.add(a.label(t("conv.emptyBig"), 18f, bold = true).apply { gravity = Gravity.CENTER }, top = 40)
             list.add(a.label(t("conv.emptySmall"), 15f, a.col(R.color.m_muted)).apply { gravity = Gravity.CENTER }, top = 6)
@@ -131,7 +143,31 @@ class Conversation(
         val input = a.field(t("conv.placeholder"), single = false).apply {
             tag = "composer-input"; maxLines = 5; imeOptions = EditorInfo.IME_ACTION_SEND
             background = rounded(a.col(R.color.m_card), a.px(24), a.px(1), a.col(R.color.m_line2))
+            setText(place.draft); setSelection(place.draft.length)
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) { place.draft = s?.toString() ?: "" }
+            })
         }
+        // «Replying to …» over the composer: what will be answered, and ✕ to drop it.
+        val replyText = a.label("", 13f, a.col(R.color.m_muted)).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END }
+        val replyBar = LinearLayout(a).apply {
+            gravity = Gravity.CENTER_VERTICAL; tag = "reply-bar"
+            setBackgroundColor(a.col(R.color.m_card2)); setPadding(a.px(16), a.px(6), a.px(8), a.px(6))
+            addView(replyText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(a.label("✕", 18f, a.col(R.color.m_muted)).apply {
+                contentDescription = t("conv.cancelReply"); tag = "reply-cancel"; setPadding(a.px(12), a.px(4), a.px(8), a.px(4))
+                setOnClickListener { showReply(null) }
+            })
+        }
+        showReply = { id ->
+            place.replyTo = id
+            val m = id?.let { byId[it] }
+            replyBar.visibility = if (m != null) View.VISIBLE else View.GONE
+            if (m != null) { replyText.text = "↩ " + t("conv.replyingTo") + ": " + snippet(m); input.requestFocus() }
+        }
+        showReply(place.replyTo)
         val send = a.label("➤", 18f, a.col(R.color.m_on_accent)).apply {
             gravity = Gravity.CENTER; tag = "send-message"; contentDescription = t("conv.send")
             background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(a.col(R.color.m_accent)) }
@@ -139,7 +175,9 @@ class Conversation(
                 val text = input.text.toString()
                 if (text.isBlank()) return@setOnClickListener
                 input.setText("")
-                a.launch { runCatching { e.sendDM(pk, text) }.onFailure { a.toast(t("native.sealFailed", "reason" to (it.message ?: ""))) } }
+                val re = place.replyTo
+                showReply(null)
+                a.launch { runCatching { e.sendDM(pk, text, re) }.onFailure { a.toast(t("native.sealFailed", "reason" to (it.message ?: ""))) } }
             }
         }
         if (!canWrite) {
@@ -148,6 +186,7 @@ class Conversation(
                 tag = "no-devices"; setBackgroundColor(a.col(R.color.m_card2)); setPadding(a.px(16), a.px(10), a.px(16), a.px(10))
             })
         }
+        root.addView(replyBar)
         root.addView(LinearLayout(a).apply {
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(a.col(R.color.m_card)); setPadding(a.px(12), a.px(8), a.px(12), a.px(8))
@@ -173,6 +212,8 @@ class Conversation(
         val pending = (m["pending"] as? JsonPrimitive)?.content == "true"
         val id = (m["id"] as? JsonPrimitive)?.content ?: ""
         val media = m["media"] as? kotlinx.serialization.json.JsonObject
+        val from = (m["from"] as? JsonPrimitive)?.content
+        val quoted = (m["re"] as? JsonPrimitive)?.content?.let { byId[it] }
         return LinearLayout(a).apply {
             gravity = if (mine) Gravity.END else Gravity.START
             addView(LinearLayout(a).apply {
@@ -180,11 +221,16 @@ class Conversation(
                 tag = if (mine) "msg-out" else "msg-in"
                 background = rounded(a.col(if (mine) R.color.m_accent else R.color.m_card), a.px(18), if (mine) 0 else a.px(1), a.col(R.color.m_line))
                 setPadding(a.px(14), a.px(9), a.px(14), a.px(7))
+                // Where it comes from (a console of my PC) and, in an answer, what it answers.
+                if (from != null) add(a.label(from, 12f, a.col(R.color.m_accent), bold = true).apply { tag = "msg-from"; isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END })
+                if (quoted != null) add(a.label("↩ " + snippet(quoted), 12.5f, if (mine) 0xCCFFFFFF.toInt() else a.col(R.color.m_muted)).apply { tag = "msg-quote"; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
                 // A file that arrived: audio and video play here, anything else is named.
                 if (media != null) add(mediaChip(id, media, mine))
                 // Text as TEXT, never markup: what the other side wrote arrives letter by letter.
                 if (text.isNotEmpty() || media == null) add(a.label(text, 15.5f, a.col(if (mine) R.color.m_on_accent else R.color.m_text)).apply { setTextIsSelectable(true) })
                 add(a.label(a.clock(ts) + if (mine) (if (pending) "  ⏱" else "  ✓") else "", 11f, if (mine) 0xCCFFFFFF.toInt() else a.col(R.color.m_muted)).apply { gravity = Gravity.END }, top = 2)
+                // What arrived can be answered: the answer says which message it answers (`re`).
+                if (!mine && id.isNotEmpty()) add(action("↩  " + t("conv.reply"), a.col(R.color.m_accent), "msg-reply") { showReply(id) })
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 if (mine) leftMargin = a.px(48) else rightMargin = a.px(48)
             })
@@ -213,6 +259,10 @@ class Conversation(
             })
         }
     }
+
+    /** A message in one line: its text, or the name of its file. */
+    private fun snippet(m: kotlinx.serialization.json.JsonObject): String =
+        str(m, "text").ifEmpty { (m["media"] as? kotlinx.serialization.json.JsonObject)?.let { "📎 " + str(it, "name") } ?: "" }
 
     private fun action(text: String, ink: Int, id: String, run: () -> Unit) = a.label(text, 13f, ink).apply {
         tag = id; setPadding(a.px(10), a.px(6), a.px(4), a.px(2)); setOnClickListener { run() }

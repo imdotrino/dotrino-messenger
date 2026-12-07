@@ -33,6 +33,10 @@ export interface ThreadEntry {
   queued?: boolean
   queuedAt?: number | null
   _read?: boolean
+  /** el mensaje al que contesta («Responder») */
+  re?: string
+  /** de dónde viene: el título de una consola de mi PC */
+  from?: string
 }
 
 /** Hilos por pubkey del contacto. */
@@ -45,6 +49,7 @@ export interface OutboxItem {
   text: string
   ts: number
   file?: ChatFile
+  re?: string
 }
 
 /** El aviso centrado de un mensaje o una solicitud que acaba de llegar. */
@@ -77,7 +82,7 @@ export interface DerivedRating {
 // --- Lo que llega por el cable, SIN validar: cada manejador comprueba lo que usa. ---
 
 export interface HelloPayload { type: 'HELLO', nickname?: unknown, v?: unknown, card?: unknown }
-export interface DmPayload { type: 'DM', text?: unknown, ts?: unknown, mid?: unknown, file?: unknown }
+export interface DmPayload { type: 'DM', text?: unknown, ts?: unknown, mid?: unknown, file?: unknown, re?: unknown, ctx?: { title?: unknown } }
 export interface DmAckPayload { type: 'DM_ACK', id?: unknown }
 export interface RatingQueryPayload { type: 'RATING_QUERY', queryId?: unknown, subject?: unknown }
 export interface RatingReplyPayload { type: 'RATING_REPLY', queryId?: unknown, subject?: unknown, mine?: SignedRating | null, endorsements?: unknown }

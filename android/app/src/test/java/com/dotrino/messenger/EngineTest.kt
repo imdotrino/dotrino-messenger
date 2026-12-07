@@ -192,6 +192,22 @@ class EngineTest {
         until("and it is acknowledged") { pc.phone.got.contains("DM_ACK") }
     }
 
+    @Test fun anAnswerSaysWhichMessageItAnswersAndWhereThatOneCameFrom() = runBlocking {
+        val net = Net(); val tabKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val record = recordOf(tabKeys to "Tablet", pcKeys to "PC de casa")
+        val tab = Person(net, "Tab", tabKeys, record); val pc = Person(net, "PC", pcKeys, record)
+        // A console of the PC writes (dotrino-terminal send): the message says which one.
+        pc.engine.friends.sendOwn(tab.pubkey, kotlinx.serialization.json.buildJsonObject {
+            put("type", "DM"); put("mid", "m-1"); put("text", "¿Lo publico?"); put("ts", 5L)
+            put("ctx", kotlinx.serialization.json.buildJsonObject { put("title", "Login de facturero\n") })
+        })
+        until("it arrives") { tab.engine.thread(pc.pubkey).isNotEmpty() }
+        assertEquals("Login de facturero", tab.engine.thread(pc.pubkey).single()["from"]!!.jsonPrimitive.content)
+        tab.engine.sendDM(pc.pubkey, "sí, publícalo", re = "m-1")
+        assertEquals("m-1", tab.engine.thread(pc.pubkey).last()["re"]!!.jsonPrimitive.content)
+        until("the PC gets the answer, saying which message it answers") { pc.engine.thread(tab.pubkey).any { it["re"]?.jsonPrimitive?.content == "m-1" } }
+    }
+
     @Test fun aRequestIsControlNotChatAndAcceptMakesContactsOnBothSides() = runBlocking {
         val net = Net(); val ana = Person(net, "Ana"); val beto = Person(net, "Beto")
         until("ana has a code") { ana.engine.pairingCode != null }

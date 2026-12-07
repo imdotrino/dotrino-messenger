@@ -271,7 +271,9 @@ actor MessengerEngine {
         try await friends.send(pubkey, payload, quiet: quiet)
     }
 
-    func sendDM(_ pubkey: String, _ text: String) async throws {
+    /// `re`: the message this one answers («Responder», dueño 2026-12-06). It travels as `re: <mid>`:
+    /// the PC's console that sent that message gets the answer typed in (dotrino-terminal).
+    func sendDM(_ pubkey: String, _ text: String, re: String? = nil) async throws {
         let t = Self.sanitizeMessage(text)
         if t.isEmpty { return }
         if await friends.ownDevice(pubkey) == nil {
@@ -279,10 +281,14 @@ actor MessengerEngine {
             if await friends.recipientsOf(pubkey).isEmpty { throw EngineError(description: "no device of this account is known yet", code: "no-devices") }
         }
         let id = UUID().uuidString.lowercased(), ts = nowMs()
-        threads.put(pubkey, ["id": .string(id), "dir": "out", "text": .string(t), "ts": .int(ts), "pending": true])
+        var entry: [String: JSON] = ["id": .string(id), "dir": "out", "text": .string(t), "ts": .int(ts), "pending": true]
+        var item: [String: JSON] = ["pubkey": .string(pubkey), "entryId": .string(id), "text": .string(t), "ts": .int(ts)]
+        var copy: [String: JSON] = ["mid": .string(id), "text": .string(t), "ts": .int(ts)]
+        if let re { entry["re"] = .string(re); item["re"] = .string(re); copy["re"] = .string(re) }
+        threads.put(pubkey, .object(entry))
         onChange()
-        _ = await deliver(["pubkey": .string(pubkey), "entryId": .string(id), "text": .string(t), "ts": .int(ts)])
-        await copyToOwn(pubkey, ["mid": .string(id), "text": .string(t), "ts": .int(ts)])
+        _ = await deliver(.object(item))
+        await copyToOwn(pubkey, copy)
     }
 
     /// A COPY TO MY OTHER DEVICES of what I send a friend (dueño, 2026-12-05: «un mensaje mío no me
@@ -302,7 +308,9 @@ actor MessengerEngine {
     private func deliver(_ item: JSON) async -> Bool {
         guard let pk = item["pubkey"]?.string, let id = item["entryId"]?.string else { return false }
         do {
-            try await sendToContact(pk, ["type": "DM", "text": item["text"]!, "ts": item["ts"]!, "mid": .string(id)])
+            var dm: [String: JSON] = ["type": "DM", "text": item["text"]!, "ts": item["ts"]!, "mid": .string(id)]
+            if let re = item["re"]?.string { dm["re"] = .string(re) }
+            try await sendToContact(pk, .object(dm))
             update(pk, id) { $0["pending"] = false }
             return true
         } catch {
@@ -447,12 +455,19 @@ actor MessengerEngine {
         let clean = Self.sanitizeMessage(text)
         let mid = m.payload["mid"]?.string ?? UUID().uuidString.lowercased()
         let ts = m.payload["ts"]?.int ?? nowMs()
+        let re = m.payload["re"]?.string.flatMap { $0.count <= 64 ? $0 : nil }
+        // Where it comes from (a console of my PC, `ctx.title`): shown above the bubble.
+        let from = m.payload["ctx"]?["title"]?.string.map { t in
+            String(String(t.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7f }.map(Character.init)).trimmingCharacters(in: .whitespaces).prefix(80))
+        }.flatMap { $0.isEmpty ? nil : $0 }
         if !threads.list(pk).contains(where: { $0["id"]?.string == mid }) {
             let media = keepFile(mid, file)
             if clean.isEmpty && media == nil { return }
             var e: [String: JSON] = ["id": .string(mid), "dir": "in", "text": .string(clean), "ts": .int(ts), "queued": .bool(m.queued)]
             if let q = m.queuedAt { e["queuedAt"] = .int(q) }
             if let media { e["media"] = media }
+            if let re { e["re"] = .string(re) }
+            if let from { e["from"] = .string(from) }
             if active == pk { e["_read"] = true }
             threads.put(pk, .object(e))
             onChange()

@@ -282,18 +282,22 @@ class MessengerEngine(
     private suspend fun sendToContact(pubkey: String, payload: JsonObject, quiet: Boolean = false) =
         if (friends.ownDevice(pubkey) != null) friends.sendOwn(pubkey, payload, quiet) else friends.send(pubkey, payload, quiet)
 
-    suspend fun sendDM(pubkey: String, text: String): Unit = withContext(engine) {
+    /**
+     * [re]: the message this one answers («Responder», dueño 2026-12-06). It travels as `re: <mid>`:
+     * the PC's console that sent that message gets the answer typed in (dotrino-terminal).
+     */
+    suspend fun sendDM(pubkey: String, text: String, re: String? = null): Unit = withContext(engine) {
         val t = sanitizeMessage(text)
         if (t.isEmpty()) return@withContext
         if (friends.ownDevice(pubkey) == null) {
             if (peers.get(pubkey)?.let { (it["isContact"] as? JsonPrimitive)?.content == "true" } != true) throw EngineError("not a contact", "not-contact")
             if (friends.recipientsOf(pubkey).isEmpty()) throw EngineError("no device of this account is known yet", "no-devices")
         }
-        val entry = buildJsonObject { put("id", UUID.randomUUID().toString()); put("dir", "out"); put("text", t); put("ts", now()); put("pending", true) }
+        val entry = buildJsonObject { put("id", UUID.randomUUID().toString()); put("dir", "out"); put("text", t); put("ts", now()); put("pending", true); re?.let { put("re", it) } }
         threads.put(pubkey, entry)
         changed()
-        deliver(buildJsonObject { put("pubkey", pubkey); put("entryId", str(entry, "id")!!); put("text", t); put("ts", long(entry, "ts")!!) })
-        copyToOwn(pubkey, buildJsonObject { put("mid", str(entry, "id")!!); put("text", t); put("ts", long(entry, "ts")!!) })
+        deliver(buildJsonObject { put("pubkey", pubkey); put("entryId", str(entry, "id")!!); put("text", t); put("ts", long(entry, "ts")!!); re?.let { put("re", it) } })
+        copyToOwn(pubkey, buildJsonObject { put("mid", str(entry, "id")!!); put("text", t); put("ts", long(entry, "ts")!!); re?.let { put("re", it) } })
     }
 
     /**
@@ -313,7 +317,7 @@ class MessengerEngine(
     private suspend fun deliver(item: JsonObject): Boolean {
         val pubkey = str(item, "pubkey")!!; val id = str(item, "entryId")!!
         return try {
-            sendToContact(pubkey, buildJsonObject { put("type", "DM"); put("text", str(item, "text")!!); put("ts", long(item, "ts")!!); put("mid", id) })
+            sendToContact(pubkey, buildJsonObject { put("type", "DM"); put("text", str(item, "text")!!); put("ts", long(item, "ts")!!); put("mid", id); str(item, "re")?.let { put("re", it) } })
             update(pubkey, id) { it + ("pending" to JsonPrimitive(false)) }
             true
         } catch (e: Exception) {
@@ -456,6 +460,9 @@ class MessengerEngine(
         val clean = sanitizeMessage(text)
         val mid = str(m.payload, "mid") ?: UUID.randomUUID().toString()
         val ts = long(m.payload, "ts") ?: now()
+        val re = str(m.payload, "re")?.takeIf { it.length <= 64 }
+        // Where it comes from (a console of my PC, `ctx.title`): shown above the bubble.
+        val from = (m.payload["ctx"] as? JsonObject)?.let { str(it, "title") }?.replace(Regex("[\\u0000-\\u001f\\u007f]"), "")?.trim()?.take(80)?.ifEmpty { null }
         // The same message can arrive twice (offline queue + live): once is enough.
         if (threads.list(pk).none { str(it, "id") == mid }) {
             val media = keepFile(mid, file)
@@ -464,6 +471,8 @@ class MessengerEngine(
                 put("id", mid); put("dir", "in"); put("text", clean); put("ts", ts); put("queued", m.queued)
                 m.queuedAt?.let { put("queuedAt", it) }
                 media?.let { put("media", it) }
+                re?.let { put("re", it) }
+                from?.let { put("from", it) }
                 if (active == pk) put("_read", true)
             })
             changed()

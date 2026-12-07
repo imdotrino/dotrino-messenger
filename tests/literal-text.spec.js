@@ -134,3 +134,24 @@ test('el mensaje llega letra por letra, y sigue siendo texto', async () => {
     await browser.close().catch(() => {})
   }
 })
+
+test('responder: la respuesta enseña a qué mensaje contesta, en los dos lados', async () => {
+  test.setTimeout(240_000)
+  const browser = await chromium.launch()
+  const { ana, beto } = await pair(browser)
+  try {
+    const asked = `¿Lo publico? ${runTag}`
+    await sendText(beto, asked)
+    await expect.poll(() => bubbleText(ana, 'in', 0), { timeout: WAIT }).toBe(asked)
+    await ana.page.getByTestId('msg-in').first().getByTestId('msg-reply').click()
+    await expect(ana.page.getByTestId('reply-bar')).toContainText(asked)
+    await sendText(ana, `sí ${runTag}`)
+    await expect(ana.page.getByTestId('reply-bar')).toHaveCount(0)
+    await expect(ana.page.getByTestId('msg-out').first().getByTestId('msg-quote')).toContainText(asked)
+    await expect(beto.page.getByTestId('msg-in').first().getByTestId('msg-quote')).toContainText(asked, { timeout: WAIT })
+  } finally {
+    await ana.context.close().catch(() => {})
+    await beto.context.close().catch(() => {})
+    await browser.close().catch(() => {})
+  }
+})

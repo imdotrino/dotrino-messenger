@@ -84,12 +84,23 @@ const stars = (val) => {
   return '★'.repeat(full) + '☆'.repeat(5 - full)
 }
 
+// «Responder» (dueño, 2026-12-06): lo siguiente que se mande dice a qué mensaje contesta (`re`).
+/** @type {import('vue').Ref<ThreadEntry | null>} */
+const replyTo = ref(null)
+watch(() => threads.activePubkey, () => { replyTo.value = null })
+/** @param {ThreadEntry | undefined | null} m un mensaje en una línea: su texto, o el nombre de su archivo */
+const snippet = (m) => m ? (m.text || (m.file ? '📎 ' + m.file.name : '')) : ''
+/** @param {string | undefined} id */
+const quoted = (id) => id ? threads.activeThread.find((m) => m.id === id) : undefined
+
 const send = async () => {
   const v = text.value
   if (!v.trim()) return
   text.value = ''
+  const re = replyTo.value?.id || null
+  replyTo.value = null
   // El campo solo se ve con una conversación abierta.
-  await threads.sendDM(/** @type {NonNullable<typeof c.value>} */ (c.value).publickey, v)
+  await threads.sendDM(/** @type {NonNullable<typeof c.value>} */ (c.value).publickey, v, re)
   scrollDown()
 }
 
@@ -346,6 +357,8 @@ const grouped = computed(() => {
           </div>
           <div v-else :class="['msg', item.dir]" :data-testid="'msg-' + item.dir" :data-mid="item.id">
             <div class="bubble">
+              <div v-if="item.from" class="from" data-testid="msg-from">{{ item.from }}</div>
+              <div v-if="item.re && quoted(item.re)" class="quote" data-testid="msg-quote">↩ {{ snippet(quoted(item.re)) }}</div>
               <template v-if="item.file">
                 <div v-if="photoComing(item)" class="photo photo-coming" :style="photoBox(item)" data-testid="msg-image-coming" aria-hidden="true"></div>
                 <template v-else-if="isInline(item) && threads.files[item.id]">
@@ -406,6 +419,11 @@ const grouped = computed(() => {
               <div class="meta">
                 <span class="time">{{ fmtTime(item.ts) }}</span>
                 <span v-if="item.dir === 'out'" class="check">{{ item.pending ? '⌛' : '✓' }}</span>
+                <button
+                  v-if="item.dir === 'in'" type="button" class="reply" data-testid="msg-reply"
+                  :title="t.conv.reply" :aria-label="t.conv.reply"
+                  @click="replyTo = item"
+                >↩ {{ t.conv.reply }}</button>
               </div>
             </div>
           </div>
@@ -423,6 +441,10 @@ const grouped = computed(() => {
     <p v-if="fileNotice" class="file-notice" role="status" data-testid="file-notice">{{ fileNotice }}</p>
     <p v-if="shareError" class="file-notice" role="status" data-testid="share-error">{{ shareError }}</p>
     <p v-if="fileError" class="image-error" role="alert" data-testid="file-error">{{ fileError }}</p>
+    <div v-if="replyTo" class="reply-bar" data-testid="reply-bar">
+      <span class="reply-text">↩ {{ t.conv.replyingTo }}: {{ snippet(replyTo) }}</span>
+      <button type="button" class="reply-cancel" data-testid="reply-cancel" :aria-label="t.conv.cancelReply" :title="t.conv.cancelReply" @click="replyTo = null">✕</button>
+    </div>
     <form class="composer" @submit.prevent="send">
       <input ref="fileInput" type="file" hidden data-testid="file-input" @change="onFilePicked" />
       <button
@@ -616,6 +638,13 @@ const grouped = computed(() => {
 .msg.out .meta { color: color-mix(in srgb, var(--dt-accent-ink) 85%, transparent); }
 .msg.in  .meta { color: var(--muted); }
 .check { font-size: 12px; }
+.from { font-size: 12px; font-weight: 700; color: var(--dt-accent); margin-bottom: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg.out .from { color: inherit; }
+.quote { font-size: 12.5px; opacity: 0.8; margin-bottom: 4px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.reply { background: none; border: 0; padding: 0 0 0 8px; font: inherit; color: var(--dt-accent); cursor: pointer; }
+.reply-bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 16px; font-size: 13px; color: var(--muted); background: var(--bg-2); border-top: 1px solid var(--border); }
+.reply-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reply-cancel { background: none; border: 0; font-size: 16px; color: var(--muted); cursor: pointer; padding: 4px 8px; }
 
 /* ----- Fotos ----- */
 .photo {

@@ -219,6 +219,8 @@ struct ConversationView: View {
     @ObservedObject var m: AppModel
     let pk: String
     @State private var draft = ""
+    /// The message being answered («Responder»): it goes as `re` with what is sent next.
+    @State private var replyTo: AppModel.Message?
     @State private var rateOpen = false
     @State private var error: String?
     /// An account with no known device (Dotrino before it writes): nobody to send to. The
@@ -286,13 +288,22 @@ struct ConversationView: View {
                 Text(t("conv.noDevices")).font(.footnote).foregroundColor(Palette.muted).padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading).background(Palette.card2).accessibilityIdentifier("no-devices")
             }
+            if let r = replyTo {
+                HStack {
+                    Text("↩ " + t("conv.replyingTo") + ": " + (r.text.isEmpty ? (r.media.map { "📎 " + $0.name } ?? "") : r.text))
+                        .font(.footnote).foregroundColor(Palette.muted).lineLimit(1)
+                    Spacer()
+                    Button { replyTo = nil } label: { Image(systemName: "xmark").foregroundColor(Palette.muted) }
+                        .accessibilityLabel(t("conv.cancelReply")).accessibilityIdentifier("reply-cancel")
+                }.padding(.horizontal, 16).padding(.vertical, 6).background(Palette.card2).accessibilityIdentifier("reply-bar")
+            }
             HStack(spacing: 8) {
                 TextField(t("conv.placeholder"), text: $draft, axis: .vertical).lineLimit(1...5).padding(12)
                     .background(RoundedRectangle(cornerRadius: 24).stroke(Palette.line2)).accessibilityIdentifier("composer-input")
                     .disabled(!canWrite)
                 Button {
-                    let text = draft; draft = ""
-                    Task { do { try await m.send(text); error = nil } catch { self.error = t("native.sealFailed", ["reason": "\(error)"]) } }
+                    let text = draft, re = replyTo?.id; draft = ""; replyTo = nil
+                    Task { do { try await m.send(text, re: re); error = nil } catch { self.error = t("native.sealFailed", ["reason": "\(error)"]) } }
                 } label: { Image(systemName: "paperplane.fill").foregroundColor(.white).frame(width: 46, height: 46).background(Circle().fill(Palette.accent)) }
                     .accessibilityLabel(t("conv.send")).accessibilityIdentifier("send-message")
                     .disabled(!canWrite).opacity(canWrite ? 1 : 0.4)
@@ -381,6 +392,15 @@ struct ConversationView: View {
         HStack {
             if msg.mine { Spacer(minLength: 48) }
             VStack(alignment: .trailing, spacing: 2) {
+                // Where it comes from (a console of my PC) and, in an answer, what it answers.
+                if let from = msg.from {
+                    Text(verbatim: from).font(.caption.bold()).foregroundColor(msg.mine ? .white : Palette.accent).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("msg-from")
+                }
+                if let q = msg.quote {
+                    Text(verbatim: "↩ " + q).font(.caption).foregroundColor(msg.mine ? .white.opacity(0.8) : Palette.muted).lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("msg-quote")
+                }
                 if let md = msg.media { mediaChip(md, mine: msg.mine) }
                 // Text as TEXT, never markup: what the other side wrote arrives letter by letter.
                 if !msg.text.isEmpty || msg.media == nil {
@@ -388,6 +408,11 @@ struct ConversationView: View {
                 }
                 Text(clock(msg.ts) + (msg.mine ? (msg.pending ? "  ⏱" : "  ✓") : "")).font(.caption2)
                     .foregroundColor(msg.mine ? .white.opacity(0.8) : Palette.muted)
+                // What arrived can be answered: the answer says which message it answers (`re`).
+                if !msg.mine {
+                    Button { replyTo = msg } label: { Label(t("conv.reply"), systemImage: "arrowshape.turn.up.left") }
+                        .font(.footnote).foregroundColor(Palette.accent).accessibilityIdentifier("msg-reply")
+                }
             }
             .padding(.horizontal, 14).padding(.vertical, 9)
             .background(RoundedRectangle(cornerRadius: 18).fill(msg.mine ? Palette.accent : Palette.card))
