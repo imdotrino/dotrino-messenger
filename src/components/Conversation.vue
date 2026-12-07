@@ -230,11 +230,14 @@ const loadingOlder = ref(false)
 const onScroll = async () => {
   const box = scroller.value
   const pk = threads.activePubkey
-  if (pinned || !box || !pk || loadingOlder.value || box.scrollTop > 40 || !threads.hasOlder(pk)) return
+  if (pinned || !box || !pk || loadingOlder.value || box.scrollTop > 40) return
+  const local = threads.activeThread.length > shown.value
+  if (!local && !threads.hasOlder(pk)) return
   loadingOlder.value = true
   const before = box.scrollHeight
   try {
-    await threads.loadOlder(pk)
+    shown.value += WINDOW
+    if (!local) await threads.loadOlder(pk)
   } catch (e) {
     console.warn('[messenger] older messages could not be loaded:', /** @type {any} */ (e)?.code || '', /** @type {any} */ (e)?.message || e)
   } finally {
@@ -249,6 +252,8 @@ const onScroll = async () => {
 let openedAt = 0
 watch(() => threads.activeThread.length, (n, before) => {
   const last = threads.activeThread[n - 1]
+  // Lo que llega nuevo agranda la ventana: si no, el de arriba se saldría y empujaría lo que lees.
+  if (before && n > before && last && last.ts >= openedAt) shown.value += n - before
   if (n > (before || 0) && last && last.ts >= openedAt) scrollDown()
   else if (!before || pinned) scrollToStart()
 })
@@ -256,6 +261,10 @@ watch(() => threads.activePubkey, (pk) => {
   if (!pk) return
   openedAt = Date.now()
   pinned = true
+  // La ventana arranca en los últimos 50, o desde el primero sin leer si está más atrás.
+  const all = threads.activeThread
+  const unread = threads.firstUnreadId ? all.findIndex((m) => m.id === threads.firstUnreadId) : -1
+  shown.value = Math.max(WINDOW, unread >= 0 ? all.length - unread + 5 : 0)
   scrollToStart()
   // Los audios y vídeos cambian de alto al cargar: se vuelve a colocar con ellos ya puestos.
   threads.loadFiles(pk).then(() => { if (threads.activePubkey === pk) scrollToStart() }).catch(() => {})
@@ -275,12 +284,22 @@ const fmtDay = (ts) => {
 }
 
 // Group messages by day for the separators.
+// VENTANA DE MENSAJES (dueño, 2026-12-07: «ver solo los últimos 50 mensajes y los demás con lazy
+// load del scroll up, para no tener un scroll tan grande»). Se pintan los últimos `shown`; al
+// llegar arriba se suman 50 más, y cuando ya están todos los del aparato se piden a la bóveda.
+const WINDOW = 50
+const shown = ref(WINDOW)
+const visible = computed(() => {
+  const all = threads.activeThread
+  return all.length > shown.value ? all.slice(all.length - shown.value) : all
+})
+
 const grouped = computed(() => {
   /** @type {Array<{ kind: 'sep', ts: number, key: string } | { kind: 'new', key: string } | ({ kind: 'msg', key?: undefined } & ThreadEntry)>} */
   const out = []
   /** @type {string|null} */
   let lastDay = null
-  for (const m of threads.activeThread) {
+  for (const m of visible.value) {
     const day = new Date(m.ts).toDateString()
     if (day !== lastDay) {
       out.push({ kind: 'sep', ts: m.ts, key: 'sep-' + day })

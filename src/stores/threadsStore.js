@@ -77,6 +77,21 @@ const saveLocalCache = (data) => {
 }
 
 /**
+ * EL PRIMER NO LEÍDO cuenta solo lo que llegó DESPUÉS del último mensaje leído o enviado. Antes era
+ * el primero sin `_read` de todo el hilo, y uno viejo que llegaba sin la marca (sincronizado desde
+ * otro aparato, o al cargar los anteriores) mandaba el scroll al principio del chat (dueño,
+ * 2026-12-07: «volvió a pasar que el scroll se puso al inicio»).
+ * @param {ThreadEntry[] | undefined} list
+ * @returns {string | null}
+ */
+function firstUnreadOf (list) {
+  if (!list?.length) return null
+  let i = list.length
+  while (i > 0 && list[i - 1].dir === 'in' && !list[i - 1]._read) i--
+  return i < list.length ? list[i].id : null
+}
+
+/**
  * Une dos mapas de hilos por id de mensaje, ordenando por fecha. Gana el más completo:
  * un mensaje que solo está de un lado se queda, y de los repetidos gana el remoto
  * (que trae el `pending:false` de un envío ya confirmado).
@@ -179,7 +194,7 @@ export const useThreadsStore = defineStore('threads', () => {
    */
   const firstUnreadId = ref(null)
   // La app abre con la conversación de la última vez: también empieza en su primer no leído.
-  if (activePubkey.value) firstUnreadId.value = (threads.value[activePubkey.value] || []).find(e => e.dir === 'in' && !e._read)?.id || null
+  if (activePubkey.value) firstUnreadId.value = firstUnreadOf(threads.value[activePubkey.value])
   const activeThread = computed(() => activePubkey.value ? (threads.value[activePubkey.value] || []) : [])
   const activeContact = computed(() => {
     if (!activePubkey.value) return null
@@ -241,7 +256,13 @@ export const useThreadsStore = defineStore('threads', () => {
     if (!entry.id) entry.id = crypto.randomUUID()
     if (!entry.ts) entry.ts = Date.now()
     if (!threads.value[pubkey]) threads.value[pubkey] = []
-    threads.value[pubkey].push(/** @type {ThreadEntry} */ (entry))
+    // LA RECEPCIÓN ES ASÍNCRONA (dueño, 2026-12-07): un mensaje nuevo puede llegar antes que uno
+    // viejo (un archivo por el buzón tarda más que el texto que salió detrás). Se coloca por su
+    // hora de envío, no al final: el chat queda en el orden en que se escribió.
+    const list = threads.value[pubkey]
+    let at = list.length
+    while (at > 0 && (list[at - 1].ts || 0) > entry.ts) at--
+    list.splice(at, 0, /** @type {ThreadEntry} */ (entry))
     if (threads.value[pubkey].length > MAX_THREAD) {
       threads.value[pubkey] = threads.value[pubkey].slice(-MAX_THREAD)
     }
@@ -293,7 +314,7 @@ export const useThreadsStore = defineStore('threads', () => {
 
   /** @param {string|null} pubkey */
   const setActive = (pubkey) => {
-    firstUnreadId.value = pubkey ? (threads.value[pubkey] || []).find(e => e.dir === 'in' && !e._read)?.id || null : null
+    firstUnreadId.value = pubkey ? firstUnreadOf(threads.value[pubkey]) : null
     activePubkey.value = pubkey
     if (pubkey) {
       localStorage.setItem(ACTIVE_KEY, pubkey)
