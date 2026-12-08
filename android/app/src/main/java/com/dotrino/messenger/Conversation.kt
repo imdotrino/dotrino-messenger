@@ -20,6 +20,8 @@ class Conversation(
     private val firstUnread: String? = null,
     /** Where the scroll was in the last build of this screen: the screen is rebuilt on every change, and must not jump. */
     private val place: Place = Place(),
+    /** Rebuild this screen («Show more» widens the window). */
+    private val refresh: () -> Unit = {},
 ) {
     /**
      * Where the conversation's scroll is, across rebuilds. [pending] is a placement asked for and
@@ -28,9 +30,16 @@ class Conversation(
      */
     class Place {
         var pk: String? = null; var size = -1; var y = 0; var pending = NONE; var arriving = false
+        /** How many of the last messages are drawn (the window), and the last one's id. */
+        var shown = WINDOW; var lastId: String? = null
+        /** «Show more»: the message that was on top, and how far below the scroll's top it was. */
+        var anchorId: String? = null; var anchorOffset = 0
         /** The message being answered («Responder»), and what is typed: a rebuild must not lose them. */
         var replyTo: String? = null; var draft = ""
     }
+
+    /** The drawn rows by message id, to keep «Show more» from jumping. */
+    private val rows = HashMap<String, View>()
 
     /** The thread by id, for the quote of an answer. */
     private var byId: Map<String, kotlinx.serialization.json.JsonObject> = emptyMap()
@@ -41,6 +50,12 @@ class Conversation(
         private const val NONE = 0
         private const val AT_LAST = 1
         private const val AT_NEW = 2
+        private const val AT_ANCHOR = 3
+        /**
+         * THE WINDOW (dueño, 2026-12-08: «solo debe mostrar unos 30 mensajes y los otros aparecen si
+         * presiono un botón "Mostrar más" en el tope»), like the PWA's `WINDOW` in Conversation.vue.
+         */
+        const val WINDOW = 30
     }
 
     suspend fun build(): View {
@@ -83,10 +98,33 @@ class Conversation(
             list.add(a.label(t("conv.emptyBig"), 18f, bold = true).apply { gravity = Gravity.CENTER }, top = 40)
             list.add(a.label(t("conv.emptySmall"), 15f, a.col(R.color.m_muted)).apply { gravity = Gravity.CENTER }, top = 6)
         }
+        val opening = place.pk != pk
+        val lastId = thread.lastOrNull()?.let { str(it, "id") }
+        if (opening) {
+            // It opens at the last WINDOW, or from the first unread if that is further back.
+            val unread = firstUnread?.let { u -> thread.indexOfFirst { str(it, "id") == u } } ?: -1
+            place.shown = maxOf(WINDOW, if (unread >= 0) thread.size - unread + 5 else 0)
+        } else if (thread.size > place.size && place.size >= 0 && lastId != place.lastId) {
+            // What arrives new widens the window: otherwise the top one would leave and push what you read.
+            place.shown += thread.size - place.size
+        }
+        place.lastId = lastId
+        val visible = if (thread.size > place.shown) thread.subList(thread.size - place.shown, thread.size) else thread
+        if (thread.size > visible.size) {
+            list.addView(a.pill(t("conv.showMore")) {
+                place.anchorId = visible.firstOrNull()?.let { str(it, "id") }
+                place.anchorOffset = (rows[place.anchorId]?.top ?: 0) - place.y
+                place.pending = AT_ANCHOR
+                place.shown += WINDOW
+                refresh()
+            }.apply { tag = "show-more" }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = a.px(6) })
+        }
         var newSep: View? = null
-        for (m in thread) {
+        for (m in visible) {
             if (firstUnread != null && str(m, "id") == firstUnread) newSep = newSeparator().also { list.add(it, top = 14) }
-            list.add(bubble(m.toMap().mapValues { it.value }), top = 6)
+            val row = bubble(m.toMap().mapValues { it.value })
+            rows[str(m, "id")] = row
+            list.add(row, top = 6)
         }
         // A file on its way in parts: «Receiving a file… N %» at the end, until it is whole.
         val arriving = e.arriving[pk]
@@ -108,10 +146,9 @@ class Conversation(
         // makes a new ScrollView, and placing it with post/fullScroll drew one frame at the top and
         // then slid down, once per rebuild — the flicker on opening (dueño, 2026-12-05).
         val sep = newSep
-        val opening = place.pk != pk
         if (opening) { place.pending = if (sep != null) AT_NEW else AT_LAST; place.y = 0 }
         // Something new follows the last: a message, or the «receiving» bubble appearing at the end.
-        if (!opening && (thread.size > place.size || (arriving != null && !place.arriving))) place.pending = AT_LAST
+        if (!opening && place.pending != AT_ANCHOR && (thread.size > place.size || (arriving != null && !place.arriving))) place.pending = AT_LAST
         place.pk = pk; place.size = thread.size; place.arriving = arriving != null
         // Registered on the WINDOW's observer only while this ScrollView is in it (dueño, 2026-12-05,
         // tablet: «siempre se abre en el tope»). Added before attaching, the listener moved to the
@@ -126,6 +163,8 @@ class Conversation(
                 val y = when (place.pending) {
                     AT_NEW -> if (sep != null) (sep.top - a.px(8)).coerceAtLeast(0) else list.height
                     AT_LAST -> list.height // scrollTo clamps it to the bottom
+                    // «Show more»: the message that was on top stays where it was.
+                    AT_ANCHOR -> rows[place.anchorId]?.let { it.top - place.anchorOffset } ?: place.y
                     else -> place.y
                 }
                 scroll.scrollTo(0, y)

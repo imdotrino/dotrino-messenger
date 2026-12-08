@@ -29,8 +29,8 @@ struct RootView: View {
                         .accessibilityLabel(t("topbar.copyCode")).accessibilityIdentifier("my-code")
                 }
             }
-            if m.booted && m.status != "online" {
-                Text(m.status == "connecting" ? t("native.connecting") : t("native.offline"))
+            if let sync = m.syncText {
+                Text(sync).accessibilityIdentifier("sync-status")
                     .font(.footnote).foregroundColor(Palette.muted).frame(maxWidth: .infinity).padding(6).background(Palette.card2)
             }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -74,7 +74,7 @@ struct RootView: View {
         } else if !m.hasNickname {
             NicknameView(m: m)
         } else if let pk = m.open {
-            ConversationView(m: m, pk: pk)
+            ConversationView(m: m, pk: pk).id(pk)
         } else {
             ContactsView(m: m, add: { incomingCode = nil; incomingPeer = nil; addOpen = true })
         }
@@ -234,6 +234,17 @@ struct ConversationView: View {
     @State private var exporting: URL?
     /// The scroll already went to the «New» separator once: from then on it follows the last message.
     @State private var placed = false
+    /// THE WINDOW (dueño, 2026-12-08: «solo debe mostrar unos 30 mensajes y los otros aparecen si
+    /// presiono un botón "Mostrar más" en el tope»), like the PWA's `WINDOW`: the last `shown` are drawn.
+    static let window = 30
+    @State private var shown = ConversationView.window
+    /// The thread as it was in the last change: what arrives new widens the window.
+    @State private var seenCount = -1
+    @State private var seenLast: String?
+    /// When it opened (ms): only what arrives after that is new; what loads after opening is the thread.
+    @State private var openedAt: Int64 = 0
+
+    private var visible: ArraySlice<AppModel.Message> { m.messages.suffix(shown) }
 
     var body: some View {
         let c = m.contacts.first { $0.id == pk } ?? m.devices.first { $0.id == pk }
@@ -262,7 +273,19 @@ struct ConversationView: View {
                             Text(t("conv.emptyBig")).font(.headline).padding(.top, 40)
                             Text(t("conv.emptySmall")).foregroundColor(Palette.muted)
                         }
-                        ForEach(m.messages) { msg in
+                        if m.messages.count > shown {
+                            Button(t("conv.showMore")) {
+                                // The message that was on top stays there: it does not jump.
+                                let top = visible.first?.id
+                                shown += ConversationView.window
+                                if let top { DispatchQueue.main.async { proxy.scrollTo(top, anchor: .top) } }
+                            }
+                            .font(.subheadline.bold()).foregroundColor(Palette.text)
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .background(Capsule().stroke(Palette.muted.opacity(0.4)))
+                            .accessibilityIdentifier("show-more")
+                        }
+                        ForEach(visible) { msg in
                             if msg.id == m.firstUnread { newSeparator.id("new-sep") }
                             bubble(msg).id(msg.id)
                         }
@@ -277,8 +300,8 @@ struct ConversationView: View {
                         }
                     }.padding(12)
                 }
-                .onAppear { place(proxy) }
-                .onChange(of: m.messages.count) { _ in place(proxy) }
+                .onAppear { openedAt = Int64(Date().timeIntervalSince1970 * 1000); openWindow(); place(proxy) }
+                .onChange(of: m.messages.count) { _ in growWindow(); place(proxy) }
                 .onChange(of: m.arriving[pk] != nil) { on in
                     if on { DispatchQueue.main.async { proxy.scrollTo("msg-arriving", anchor: .bottom) } }
                 }
@@ -364,6 +387,22 @@ struct ConversationView: View {
         } else {
             Label(md.name, systemImage: "paperclip").font(.body.bold()).foregroundColor(color).accessibilityIdentifier(id)
         }
+    }
+
+    /// It opens at the last `window`, or from the first unread if that is further back.
+    private func openWindow() {
+        let unread = m.firstUnread.flatMap { u in m.messages.firstIndex { $0.id == u } }
+        shown = max(ConversationView.window, unread.map { m.messages.count - $0 + 5 } ?? 0)
+        seenCount = m.messages.count; seenLast = m.messages.last?.id
+    }
+
+    /// What arrives new widens the window: otherwise the top one would leave and push what you read.
+    private func growWindow() {
+        let n = m.messages.count, last = m.messages.last
+        // The thread loading after opening is not new: the window starts again from it.
+        if seenCount < 0 || (last?.ts ?? 0) < openedAt { openWindow(); return }
+        if n > seenCount, last?.id != seenLast { shown += n - seenCount }
+        seenCount = n; seenLast = last?.id
     }
 
     /// It opens at the first unread («New»); with everything read, or once something arrives, at the last.

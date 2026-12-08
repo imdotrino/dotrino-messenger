@@ -56,12 +56,15 @@ class MessengerEngine(
     private val mediaDir: java.io.File? = null,
     /** Lo que no avanza en este plazo deja de enseñarse como «recibiendo»: el de dotrino-native. */
     private val arrivingStallMs: Long = com.dotrino.sdk.MessageParts.IDLE_MS,
+    /** «Looking for messages…» lasts until this long passes with nothing arriving (the PWA's QUIET_MS). */
+    private val quietMs: Long = QUIET_MS,
 ) {
     companion object {
         const val PROTOCOL = 2
         const val MAX_THREAD = 1000
         /** Cuántos mensajes en partes ya terminados se recuerdan, para que un aviso tardío no los reviva. */
         const val ARRIVING_DONE_MAX = 256
+        const val QUIET_MS = 2_000L
 
         /**
          * THE DOTRINO ACCOUNT: a fixed contact of every messenger, like the PWA's
@@ -190,10 +193,31 @@ class MessengerEngine(
         }
     }
 
+    /**
+     * PONERSE AL DÍA, A LA VISTA (dueño, 2026-12-08: «abro la notificación y no hay nada […] que
+     * haya un mensaje que diga que está reconectando, buscando mensajes»). The session is online
+     * once the proxy answered `identified`, which it sends AFTER handing over the offline queue; what
+     * came in it is still being opened. So: true from online until [quietMs] pass with nothing new.
+     * A file starting to arrive ends it (its «Receiving a file… N %» takes over). [onSync] says when it changes.
+     */
+    @Volatile var fetching: Boolean = false; private set
+    /** Online at least once: the next «connecting» is a reconnection. */
+    @Volatile var everOnline: Boolean = false; private set
+    var onSync: () -> Unit = {}
+    private var quietJob: kotlinx.coroutines.Job? = null
+    @Synchronized private fun settleSoon() {
+        quietJob?.cancel()
+        quietJob = scope.launch { delay(quietMs); fetching = false; runCatching { onSync() } }
+    }
+    @Synchronized private fun stopFetching() {
+        quietJob?.cancel()
+        if (fetching) { fetching = false; runCatching { onSync() } }
+    }
+
     fun start() {
-        offs += transport.onMessage { m -> scope.launch { runCatching { handle(m) }.onFailure { onWarn("handling a message", it) } } }
-        offs += transport.onIncoming { a -> scope.launch { runCatching { onArriving(a) }.onFailure { onWarn("a message on its way", it) } } }
-        offs += transport.onOnline { scope.launch { whenOnline() } }
+        offs += transport.onMessage { m -> if (fetching) settleSoon(); scope.launch { runCatching { handle(m) }.onFailure { onWarn("handling a message", it) } } }
+        offs += transport.onIncoming { a -> stopFetching(); scope.launch { runCatching { onArriving(a) }.onFailure { onWarn("a message on its way", it) } } }
+        offs += transport.onOnline { everOnline = true; fetching = true; runCatching { onSync() }; settleSoon(); scope.launch { whenOnline() } }
         offs += transport.onPeerGone { t -> scope.launch { friends.markOffline(t); greeted.remove(t); changed() } }
         if (transport.isOnline) scope.launch { whenOnline() }
     }

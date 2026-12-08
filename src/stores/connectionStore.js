@@ -85,9 +85,37 @@ export const useConnectionStore = defineStore('connection', () => {
   const profileMailbox = ref(false)
   const queuedDelivered = ref(0)
 
+  // QUÉ SE ESTÁ HACIENDO MIENTRAS SE PONE AL DÍA (dueño, 2026-12-08: «abro la notificación y no
+  // hay nada […] que haya un mensaje que diga que está reconectando, buscando mensajes»).
+  // - sin conexión: «Conectando…» la primera vez, «Reconectando…» después;
+  // - conectado: «Buscando mensajes…» hasta que el proxio contesta `identified`, que manda DESPUÉS
+  //   de entregar la cola offline (dotrino-proxy, handleIdentifyMessage), y QUIET_MS más sin que
+  //   llegue nada: lo que llegó en la cola todavía se está abriendo en la bóveda;
+  // - si conectar o identificarse falla, se dice (`failed`) y se ofrece reintentar.
+  // Si empieza a llegar un archivo, manda el «Recibiendo un archivo… N %» del chat.
+  const QUIET_MS = 2000
+  const everOnline = ref(false)
+  const fetching = ref(false)
+  const connectFailed = ref(false)
+  let awaitingIdentify = false
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let quietTimer
+  const settleSoon = () => {
+    clearTimeout(quietTimer)
+    quietTimer = setTimeout(() => { fetching.value = false }, QUIET_MS)
+  }
+  const stopFetching = () => { clearTimeout(quietTimer); fetching.value = false; awaitingIdentify = false }
+  /** @type {import('vue').ComputedRef<'failed'|'connecting'|'reconnecting'|'fetching'|null>} */
+  const syncState = computed(() => {
+    if (connectFailed.value) return 'failed'
+    if (!isConnected.value) return everOnline.value ? 'reconnecting' : 'connecting'
+    return fetching.value ? 'fetching' : null
+  })
+
   const connect = async () => {
     try {
       connectionError.value = null
+      connectFailed.value = false
       await ready  // directorio + auto-selección del mejor nodo (si no hay home fijo)
       // TODO VA SELLADO (CONVENCIONES §4.1): el proxio no cifra lo que enruta. La llave
       // privada de cifrado vive en la bóveda, así que sellar y abrir se le delegan a ella
@@ -116,6 +144,7 @@ export const useConnectionStore = defineStore('connection', () => {
     } catch (e) {
       connectionError.value = e instanceof Error ? e.message : String(e)
       isConnected.value = false
+      connectFailed.value = true
       console.error('Connection error:', e)
     }
   }
@@ -147,7 +176,21 @@ export const useConnectionStore = defineStore('connection', () => {
     // pilar lo dice con su código y lo grande solo va por canal directo.
     wsProxyClient.setTransport(id.transport)
     id.vaultTransport('status').then((s) => { profileMailbox.value = !!s?.mailbox }).catch(() => { profileMailbox.value = false })
-    const result = await wsProxyClient.identifyAs({ publickey, sign: (d) => id.signData(d), cert })
+    clearTimeout(quietTimer)
+    fetching.value = true
+    awaitingIdentify = true
+    let result
+    try {
+      result = await wsProxyClient.identifyAs({ publickey, sign: (d) => id.signData(d), cert })
+    } catch (e) {
+      stopFetching()
+      connectFailed.value = true
+      throw e
+    }
+    awaitingIdentify = false
+    everOnline.value = true
+    connectFailed.value = false
+    settleSoon()
     queuedDelivered.value = result?.queued_delivered || 0
     // Si el usuario activó notificaciones, re-registrar la push subscription
     // (los endpoints pueden rotar). Silencioso si no optó o falta permiso.
@@ -326,6 +369,7 @@ export const useConnectionStore = defineStore('connection', () => {
     wsProxyClient.on('connect', () => {
       isConnected.value = true
       connectionError.value = null
+      connectFailed.value = false
       recordOk(wsUrl.value)  // el nodo respondió → limpiar su penalización
       // Al (RE)conectar: (1) re-identificarse —activa la cola offline propia y la
       // reachability por pubkey; sin esto, tras un blip de WS dejabas de recibir—;
@@ -336,15 +380,17 @@ export const useConnectionStore = defineStore('connection', () => {
       identifyWithVault().catch(e => console.warn('identify on (re)connect:', e))
       import('./threadsStore.js').then(m => m.useThreadsStore().flushOutbox()).catch(() => {})
     })
-    wsProxyClient.on('disconnect', () => { isConnected.value = false; token.value = null })
+    wsProxyClient.on('disconnect', () => { isConnected.value = false; token.value = null; stopFetching() })
     wsProxyClient.on('error', (err) => {
       connectionError.value = err.error || err.message || 'Unknown error'
       console.error('WS error:', err)
     })
     wsProxyClient.on('message', (fromToken, payload, meta) => {
+      if (fetching.value && !awaitingIdentify) settleSoon()
       import('./threadsStore.js').then(m => m.useThreadsStore().handleIncoming(fromToken, payload, meta || {})).catch(() => {})
     })
     wsProxyClient.on('incoming', (fromToken, progress, meta) => {
+      if (fetching.value) stopFetching()
       import('./threadsStore.js').then(m => m.useThreadsStore().handleIncomingProgress(fromToken, progress, meta || {})).catch(() => {})
     })
     wsProxyClient.on('peer_disconnected', (peerToken) => {
@@ -370,7 +416,14 @@ export const useConnectionStore = defineStore('connection', () => {
     wsProxyClient.on('reconnect_failed', () => { attemptFailover() })
   }
 
+  // El botón del aviso de `failed`: sin conexión se vuelve a conectar; conectado pero sin
+  // identificarse (la cola offline no baja sin eso), se vuelve a identificar.
+  const retry = () => isConnected.value
+    ? identifyWithVault().catch(e => console.warn('identify retry failed:', e))
+    : connect()
+
   return {
+    syncState, retry,
     token, pairingCode, refreshPairingCode, redeemPairingCode,
     isConnected, connectionError, wsUrl, nickname, nicknameSet, presenceChannel,
     myPublickey, queuedDelivered, routeTick, profileMailbox,

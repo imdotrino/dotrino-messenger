@@ -36,6 +36,10 @@ final class AppModel: ObservableObject {
     @Published var hasNickname = false
     @Published var code: String?
     @Published var status = "connecting"
+    /// Online and still opening what came in the queue («Looking for messages…»): the engine's.
+    @Published var fetching = false
+    /// Online at least once: «connecting» again is a reconnection.
+    @Published var everOnline = false
     @Published var contacts: [Contact] = []
     /// MY OTHER DEVICES (the record's): a thread each, above the contacts.
     @Published var devices: [Contact] = []
@@ -181,6 +185,19 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// WHAT IT IS DOING WHILE IT CATCHES UP (the PWA's `syncState`): connecting (or reconnecting),
+    /// then looking for messages until the queue has been opened. A normal state: not in red. Offline
+    /// is the error state, and it says so; a file arriving shows its own «N %» in the chat. nil = nothing to say.
+    var syncText: String? {
+        if problem != nil || noProfile { return nil }
+        if !booted { return t("sync.connecting") }
+        switch status {
+        case "connecting": return t(everOnline ? "sync.reconnecting" : "sync.connecting")
+        case "online": return fetching && arriving.isEmpty ? t("sync.fetching") : nil
+        default: return t("native.offline")
+        }
+    }
+
     func refreshSoon() {
         if refreshQueued { return }
         refreshQueued = true
@@ -195,6 +212,8 @@ final class AppModel: ObservableObject {
         requests = await e.requests()
         compat = await e.peerCompat
         arriving = await e.arriving
+        fetching = await e.fetching
+        everOnline = await e.everOnline
         var list: [Contact] = []
         for c in await e.contacts() {
             guard let pk = c["publickey"]?.string else { continue }

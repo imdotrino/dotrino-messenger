@@ -132,11 +132,34 @@ actor MessengerEngine {
         await friends.stop()
     }
 
+    /// PONERSE AL DÍA, A LA VISTA (dueño, 2026-12-08: «abro la notificación y no hay nada […] que
+    /// haya un mensaje que diga que está reconectando, buscando mensajes»), like `MessengerEngine.kt`.
+    /// The session is online once the proxy answered `identified`, which it sends AFTER handing over
+    /// the offline queue; what came in it is still being opened. So: true from online until
+    /// `quietSeconds` pass with nothing new. A file starting to arrive ends it (its «N %» takes over).
+    private(set) var fetching = false
+    /// Online at least once: the next «connecting» is a reconnection.
+    private(set) var everOnline = false
+    static let quietSeconds: Double = 2
+    private var quietTask: Task<Void, Never>?
+
+    private func beganOnline() { everOnline = true; fetching = true; changed(); settleSoon() }
+    private func noteMessage() { if fetching { settleSoon() } }
+    private func settleSoon() {
+        quietTask?.cancel()
+        quietTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(MessengerEngine.quietSeconds * 1_000_000_000))
+            if !Task.isCancelled { await self?.settled() }
+        }
+    }
+    private func settled() { if fetching { fetching = false; changed() } }
+    private func stopFetching() { quietTask?.cancel(); settled() }
+
     func start() async {
         await installHooks()
-        offs.append(transport.onMessage { [weak self] m in Task { await self?.handle(m) } })
-        offs.append(transport.onIncoming { [weak self] a in Task { await self?.onArriving(a) } })
-        offs.append(transport.onOnline { [weak self] in Task { await self?.whenOnline() } })
+        offs.append(transport.onMessage { [weak self] m in Task { await self?.noteMessage(); await self?.handle(m) } })
+        offs.append(transport.onIncoming { [weak self] a in Task { await self?.stopFetching(); await self?.onArriving(a) } })
+        offs.append(transport.onOnline { [weak self] in Task { await self?.beganOnline(); await self?.whenOnline() } })
         offs.append(transport.onPeerGone { [weak self] t in Task { await self?.peerGone(t) } })
         if transport.isOnline { Task { await whenOnline() } }
     }

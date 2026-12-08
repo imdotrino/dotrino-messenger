@@ -224,13 +224,22 @@ const scrollToStart = () => nextTick(() => {
   box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 8
 })
 
-// MENSAJES ANTERIORES (dueño, 2026-12-05): de cada chat se sincronizan los 200 más nuevos; al
-// llegar arriba se piden los siguientes a la bóveda, y el scroll se queda donde estaba.
+// MENSAJES ANTERIORES (dueño, 2026-12-05): de cada chat se sincronizan los 200 más nuevos; cuando
+// ya se ven todos los del aparato se piden los siguientes a la bóveda. Salen con el botón «Mostrar
+// más» de arriba, no solos al subir (dueño, 2026-12-08: «solo debe mostrar unos 30 mensajes y los
+// otros aparecen si presiono un botón "Mostrar más" en el tope»), y el scroll se queda donde estaba.
 const loadingOlder = ref(false)
-const onScroll = async () => {
+const canShowMore = computed(() => {
+  const pk = threads.activePubkey
+  const n = threads.activeThread.length
+  // Un chat más corto que una ventana no tiene nada guardado más atrás: no se ofrece.
+  return !!pk && (n > shown.value || (n >= WINDOW && threads.hasOlder(pk)))
+})
+const showMore = async () => {
   const box = scroller.value
   const pk = threads.activePubkey
-  if (pinned || !box || !pk || loadingOlder.value || box.scrollTop > 40) return
+  if (!box || !pk || loadingOlder.value) return
+  pinned = false
   const local = threads.activeThread.length > shown.value
   if (!local && !threads.hasOlder(pk)) return
   loadingOlder.value = true
@@ -261,7 +270,7 @@ watch(() => threads.activePubkey, (pk) => {
   if (!pk) return
   openedAt = Date.now()
   pinned = true
-  // La ventana arranca en los últimos 50, o desde el primero sin leer si está más atrás.
+  // La ventana arranca en los últimos 30, o desde el primero sin leer si está más atrás.
   const all = threads.activeThread
   const unread = threads.firstUnreadId ? all.findIndex((m) => m.id === threads.firstUnreadId) : -1
   shown.value = Math.max(WINDOW, unread >= 0 ? all.length - unread + 5 : 0)
@@ -284,10 +293,9 @@ const fmtDay = (ts) => {
 }
 
 // Group messages by day for the separators.
-// VENTANA DE MENSAJES (dueño, 2026-12-07: «ver solo los últimos 50 mensajes y los demás con lazy
-// load del scroll up, para no tener un scroll tan grande»). Se pintan los últimos `shown`; al
-// llegar arriba se suman 50 más, y cuando ya están todos los del aparato se piden a la bóveda.
-const WINDOW = 50
+// VENTANA DE MENSAJES (dueño, 2026-12-07, y 30 desde el 2026-12-08): se pintan los últimos
+// `shown`; «Mostrar más» suma 30, y cuando ya están todos los del aparato los pide a la bóveda.
+const WINDOW = 30
 const shown = ref(WINDOW)
 const visible = computed(() => {
   const all = threads.activeThread
@@ -355,11 +363,11 @@ const grouped = computed(() => {
 
     <div
       class="messages" ref="scroller"
-      @scroll.passive="onScroll"
       @wheel.passive="unpin" @touchstart.passive="unpin" @keydown="unpin" @mousedown="unpin"
       @load.capture="onMediaLoaded" @loadedmetadata.capture="onMediaLoaded"
     >
       <div v-if="loadingOlder" class="older" data-testid="loading-older">{{ t.conv.loadingOlder }}</div>
+      <div v-else-if="canShowMore" class="older"><button class="btn secondary show-more" data-testid="show-more" @click="showMore">{{ t.conv.showMore }}</button></div>
       <div v-if="threads.activeThread.length === 0" class="empty">
         <div class="empty-content">
           <p class="big">{{ t.conv.emptyBig }}</p>

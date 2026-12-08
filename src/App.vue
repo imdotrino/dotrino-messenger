@@ -402,6 +402,14 @@ const maybeStartTutorial = () => {
       <button class="account-x" @click="closeAccountNotice" :aria-label="t.account.close">×</button>
     </div>
 
+    <!-- Qué hace la app mientras se pone al día (conectando, buscando mensajes). Al abrirla desde
+         un aviso, sin esto no se ve nada hasta que llega el primer mensaje. Es el estado normal:
+         no va en rojo. Si conectar falla, se dice y se puede reintentar. -->
+    <div v-if="connection.syncState" class="account-note" role="status" data-testid="sync-note" :data-state="connection.syncState">
+      <span>{{ t.sync[connection.syncState] }}</span>
+      <button v-if="connection.syncState === 'failed'" class="btn" @click="connection.retry()">{{ t.store.retry }}</button>
+    </div>
+
     <!-- Sin almacén no hay historial, y el respaldo en tu bóveda puede quedarse caído:
          se dice, en vez de seguir como si nada. -->
     <div v-if="storeStatus.error || storeStatus.vault.state === 'error'" class="account-note" role="status" data-testid="store-note">

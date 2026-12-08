@@ -154,6 +154,7 @@ class MainActivity : Activity() {
                 engine = e
                 e.active = if (resumed) open else null
                 e.onChange = { rerenderSoon() }
+                e.onSync = { ui.post { renderStatus() } }
                 // The bar again, now with the profile (its button shows the account in use).
                 setContentView(shell())
                 PushService.register(this@MainActivity)
@@ -179,6 +180,7 @@ class MainActivity : Activity() {
     }
 
     private fun showProblem(msg: String, profileActions: Boolean = false) {
+        status?.visibility = View.GONE
         val c = content ?: return
         c.removeAllViews()
         c.addView(LinearLayout(this).apply {
@@ -203,6 +205,7 @@ class MainActivity : Activity() {
         addView(topbar())
         status = label("", 13f, col(R.color.m_muted)).apply { setPadding(px(16), px(6), px(16), px(6)); visibility = View.GONE; setBackgroundColor(col(R.color.m_card2)) }
         addView(status)
+        renderStatus()
         content = FrameLayout(this@MainActivity)
         addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     }
@@ -229,12 +232,19 @@ class MainActivity : Activity() {
         val e = engine
         codeChip?.text = e?.pairingCode ?: "…"
         val s = Messenger.session?.status
+        // What it is doing while it catches up (the PWA's `syncState`): connecting (or reconnecting),
+        // then looking for messages until the queue has been opened. A normal state: not in red.
+        // Offline is the error state, and it says so; a file arriving shows its own «N %» in the chat.
+        val text = when (s?.state) {
+            null -> t("sync.connecting")      // still starting (the profile, the session)
+            "connecting" -> t(if (e?.everOnline == true) "sync.reconnecting" else "sync.connecting")
+            "online" -> if (e?.fetching == true && e.arriving.isEmpty()) t("sync.fetching") else null
+            else -> t("native.offline")
+        }
         status?.apply {
-            when (s?.state) {
-                "online", null -> visibility = View.GONE
-                "connecting" -> { visibility = View.VISIBLE; text = t("native.connecting") }
-                else -> { visibility = View.VISIBLE; text = t("native.offline") }
-            }
+            visibility = if (text == null) View.GONE else View.VISIBLE
+            if (text != null) this.text = text
+            tag = "sync-status"
         }
     }
 
@@ -251,7 +261,7 @@ class MainActivity : Activity() {
         scope.launch {
             val view = when {
                 !e.hasNickname -> nicknameScreen(e)
-                open != null -> Conversation(this@MainActivity, e, open!!, ::closeConversation, ::openRate, firstUnread, convPlace).build()
+                open != null -> Conversation(this@MainActivity, e, open!!, ::closeConversation, ::openRate, firstUnread, convPlace, ::rerenderSoon).build()
                 else -> listScreen(e)
             }
             c.removeAllViews()

@@ -121,6 +121,7 @@ export const messages = {
       today: 'Hoy',
       newMessages: 'Nuevos',
       loadingOlder: 'Cargando mensajes anteriores…',
+      showMore: 'Mostrar más',
       arriving: 'Recibiendo un archivo… {pct} %',
       yesterday: 'Ayer',
       attach: 'Mandar un archivo',
@@ -173,6 +174,15 @@ export const messages = {
 
     incoming: { newMessage: 'Mensaje nuevo' },
 
+    // Qué está haciendo la app mientras se pone al día (al abrirla desde un aviso, o al volver la
+    // conexión): sin esto no se ve nada hasta que llega el primer mensaje.
+    sync: {
+      connecting: 'Conectando…',
+      reconnecting: 'Reconectando…',
+      fetching: 'Buscando mensajes…',
+      failed: 'No se pudo conectar. Los mensajes nuevos no llegan hasta que vuelva la conexión.'
+    },
+
     // Solo en las apps NATIVAS (iOS y Android, CONVENCIONES §16): la PWA va delante y es la
     // fuente única de los textos, así que lo que solo existe allí también vive aquí.
     native: {
@@ -182,7 +192,6 @@ export const messages = {
       createProfile: 'Crear perfil',
       adoptProfile: 'Adoptar un perfil',
       needsSigner: 'Este teléfono no firma por tu cuenta, así que no puede enviar mensajes a tu nombre.',
-      connecting: 'Conectando…',
       offline: 'Sin conexión: tus mensajes esperan y salen solos al volver.',
       scanTitle: 'Escanea su QR',
       cameraDenied: 'La app no tiene permiso para usar la cámara. Puedes elegir una foto del QR.',
@@ -287,6 +296,7 @@ export const messages = {
       today: 'Today',
       newMessages: 'New',
       loadingOlder: 'Loading earlier messages…',
+      showMore: 'Show more',
       arriving: 'Receiving a file… {pct}%',
       yesterday: 'Yesterday',
       attach: 'Send a file',
@@ -339,6 +349,13 @@ export const messages = {
 
     incoming: { newMessage: 'New message' },
 
+    sync: {
+      connecting: 'Connecting…',
+      reconnecting: 'Reconnecting…',
+      fetching: 'Looking for messages…',
+      failed: 'Could not connect. New messages will not arrive until the connection is back.'
+    },
+
     native: {
       welcomeInfo: 'Your identity lives on this phone. The key that identifies you never leaves it.',
       noProfile: 'This phone has no Dotrino profile yet. Create it right here, or adopt one you already have.',
@@ -346,7 +363,6 @@ export const messages = {
       createProfile: 'Create profile',
       adoptProfile: 'Adopt a profile',
       needsSigner: 'This phone does not sign for your account, so it cannot send messages in your name.',
-      connecting: 'Connecting…',
       offline: 'Offline: your messages wait and go out on their own when you are back.',
       scanTitle: 'Scan their QR',
       cameraDenied: 'The app has no permission to use the camera. You can pick a photo of the QR.',

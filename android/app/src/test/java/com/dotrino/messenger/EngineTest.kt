@@ -107,17 +107,18 @@ class EngineTest {
             override val isOnline = true
             override fun onMessage(l: (SealedSession.Message) -> Unit): () -> Unit { listeners.add(l); return { listeners.remove(l) } }
             override fun onIncoming(l: (SealedSession.Arriving) -> Unit): () -> Unit { arriving.add(l); return { arriving.remove(l) } }
-            override fun onOnline(l: () -> Unit): () -> Unit = {}
+            val online = CopyOnWriteArrayList<() -> Unit>()
+            override fun onOnline(l: () -> Unit): () -> Unit { online.add(l); return { online.remove(l) } }
             override fun onPeerGone(l: (String) -> Unit): () -> Unit = {}
         }
     }
 
-    private class Person(net: Net, name: String, keys: SoftKeys = SoftKeys(), acta: JsonObject? = null, pinned: String = MessengerEngine.DOTRINO_ACCOUNT, media: java.io.File? = null, stallMs: Long = 300_000) {
+    private class Person(net: Net, name: String, keys: SoftKeys = SoftKeys(), acta: JsonObject? = null, pinned: String = MessengerEngine.DOTRINO_ACCOUNT, media: java.io.File? = null, stallMs: Long = 300_000, quietMs: Long = MessengerEngine.QUIET_MS) {
         val phone = net.Phone(name, keys, acta)
         val kv: Kv = MemoryKv()
         val threads = MemoryThreads()
         val peers = PeerBook(PeerBook.MemoryStorage(), phone.profile)
-        val engine = MessengerEngine(phone, phone.profile, peers, threads, kv, "0.3.0", pinnedAccount = pinned, mediaDir = media, arrivingStallMs = stallMs).also { it.nickname = name; it.start() }
+        val engine = MessengerEngine(phone, phone.profile, peers, threads, kv, "0.3.0", pinnedAccount = pinned, mediaDir = media, arrivingStallMs = stallMs, quietMs = quietMs).also { it.nickname = name; it.start() }
         /** The contacts, without the fixed one (Dotrino). */
         suspend fun people() = engine.contacts().filterNot { engine.isPinned(it["publickey"]!!.jsonPrimitive.content) }
         val notices = CopyOnWriteArrayList<MessengerEngine.Notice>()
@@ -378,6 +379,32 @@ class EngineTest {
         phone.phone.arriving.forEach { it(SealedSession.Arriving(null, pcKeys.publickey, pcKeys.encPub, "s1", 2, 3, false, false)) }
         until("it shows arriving") { phone.engine.arriving[pcKeys.publickey]?.got == 2 }
         until("and after the stall it goes, said in the log") { phone.engine.arriving.isEmpty() && warns.any { it.contains("stopped arriving") } }
+    }
+
+    /**
+     * PONERSE AL DÍA, A LA VISTA (dueño, 2026-12-08): online, «Looking for messages…» while what came in
+     * the queue keeps arriving, and it goes after a quiet moment; a file starting to arrive ends it.
+     */
+    @Test fun lookingForMessagesLastsUntilAQuietMomentOrAFileArriving() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val phone = Person(net, "Tel", phoneKeys, recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa"), quietMs = 400)
+        assertFalse("not online yet: nothing to look for", phone.engine.fetching)
+        assertFalse(phone.engine.everOnline)
+        phone.phone.online.forEach { it() }
+        assertTrue("online: looking for messages", phone.engine.fetching)
+        assertTrue("and the next connecting is a reconnection", phone.engine.everOnline)
+        // Something from the queue arrives: the quiet moment starts again.
+        kotlinx.coroutines.delay(250)
+        val queued = SealedSession.Message("T-x", SoftKeys().publickey, buildJsonObject { put("type", "HELLO") }, SoftKeys().encPub, true, 1L)
+        phone.phone.listeners.forEach { it(queued) }
+        kotlinx.coroutines.delay(250)
+        assertTrue("a message from the queue keeps it looking", phone.engine.fetching)
+        until("a quiet moment ends it") { !phone.engine.fetching }
+        // Online again, and a file starts arriving: its «N %» takes over at once.
+        phone.phone.online.forEach { it() }
+        assertTrue(phone.engine.fetching)
+        phone.phone.arriving.forEach { it(SealedSession.Arriving(null, pcKeys.publickey, pcKeys.encPub, "q1", 1, 3, false, false)) }
+        assertFalse("a file arriving ends it", phone.engine.fetching)
     }
 
     @Test fun aContactIsTheirAccountAndEveryDeviceGetsTheMessage() = runBlocking {

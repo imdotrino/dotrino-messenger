@@ -127,6 +127,52 @@ test('dos amigos se emparejan con el código y se escriben', async () => {
 })
 
 /**
+ * PONERSE AL DÍA Y LA VENTANA (dueño, 2026-12-08). Al entrar se dice qué está haciendo la app
+ * («Conectando…», luego «Buscando mensajes…») y se quita sola. El chat enseña los últimos 30, y
+ * «Mostrar más», arriba, trae los anteriores sin mover lo que se estaba viendo.
+ */
+test('dice que busca mensajes y el chat enseña 30 con «Mostrar más»', async () => {
+  test.setTimeout(240_000)
+  const browser = await chromium.launch()
+  const ana = await enter(browser, `AnaW${runTag}`)
+  const beto = await enter(browser, `BetoW${runTag}`)
+  try {
+    // El aviso aparece al entrar y se va solo cuando ya bajó lo que había.
+    await expect(beto.page.getByTestId('sync-note')).toBeVisible({ timeout: WAIT })
+    await expect(beto.page.getByTestId('sync-note')).toHaveCount(0, { timeout: WAIT })
+
+    const anaCode = await codeOf(ana)
+    await beto.page.getByTestId('add-contact').click()
+    await beto.page.getByTestId('code-input').fill(anaCode)
+    await beto.page.getByTestId('send-hello').click()
+    await acceptRequest(ana)
+    await openConversation(ana)
+    await openConversation(beto)
+    for (let i = 1; i <= 35; i++) await sendText(beto, `w${i} ${runTag}`)
+    await expect(ana.page.getByTestId('msg-in').filter({ hasText: `w35 ${runTag}` })).toBeVisible({ timeout: WAIT })
+
+    // Recargar: se abre en los últimos 30, con «Mostrar más» arriba.
+    await beto.page.reload({ waitUntil: 'domcontentloaded' })
+    await openConversation(beto)
+    await expect(beto.page.getByTestId('msg-out').filter({ hasText: `w35 ${runTag}` })).toBeVisible({ timeout: WAIT })
+    await expect(beto.page.getByTestId('msg-out')).toHaveCount(30)
+    const more = beto.page.getByTestId('show-more')
+    await more.scrollIntoViewIfNeeded()
+    const top = beto.page.getByTestId('msg-out').filter({ hasText: `w6 ${runTag}` })
+    const before = await top.boundingBox()
+    await more.click()
+    await expect(beto.page.getByTestId('msg-out')).toHaveCount(35)
+    // El que estaba arriba se queda donde estaba: no salta.
+    const after = await top.boundingBox()
+    expect(Math.abs((after?.y ?? 0) - (before?.y ?? 0)), 'el scroll saltó al mostrar más').toBeLessThan(40)
+  } finally {
+    await ana.context.close().catch(() => {})
+    await beto.context.close().catch(() => {})
+    await browser.close().catch(() => {})
+  }
+})
+
+/**
  * FOTOS: la imagen sale TAL CUAL (no se toca el contenido del usuario), en partes por el
  * transporte, y la otra punta recibe los mismos bytes. Y no se pierde al recargar.
  */
