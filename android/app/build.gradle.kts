@@ -44,7 +44,7 @@ android {
         applicationId = "com.dotrino.messenger"
         minSdk = 31
         targetSdk = 36
-        versionCode = 33
+        versionCode = 34
         versionName = "0.5.2"
     }
 

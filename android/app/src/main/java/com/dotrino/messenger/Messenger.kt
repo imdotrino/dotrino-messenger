@@ -68,6 +68,9 @@ object Messenger {
         val bt = bluetooth ?: BluetoothDirect(ctx).also { bluetooth = it }
         s.useDirect(DirectLadder(WebRtcDirect(ctx).apply { onWarn = { w, e -> android.util.Log.w("messenger", "webrtc: $w", e) } }, bt))
         s.onWarn = { w, e -> android.util.Log.w("messenger", w, e) }
+        // THE PROFILE'S TRANSPORT (dotrino-native 0.61.0): its TURN for the direct road, and its
+        // mailbox for what passes 768 KB with no direct channel (the proxy no longer carries it).
+        s.useProfileTransport()
         val peers = id.peerBook(p)
         val prefs = ctx.getSharedPreferences("messenger." + (p.pid ?: "default"), Context.MODE_PRIVATE)
         val kv = object : Kv {

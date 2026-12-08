@@ -107,6 +107,9 @@ final class AppModel: ObservableObject {
             let p = try Profile.fromPhone()
             let s = SealedSession(urls: Self.proxies, profile: p, app: "messenger")
             s.useDirect(DirectLadder(webrtc: WebRTCDirect(), bluetooth: bluetooth))
+            // THE PROFILE'S TRANSPORT (dotrino-native 0.61.0): its TURN for the direct road, and its
+            // mailbox for what passes 768 KB with no direct channel (the proxy no longer carries it).
+            s.useProfileTransport()
             let peers = PeerBook(storage: PeerBook.PhoneStorage(profile: p), profile: p)
             let account = (p.pid ?? "default").lowercased().replacingOccurrences(of: "[^a-z0-9-]", with: "-", options: .regularExpression)
             let store = try DotrinoStore(app: "messenger-" + account)
