@@ -32,7 +32,10 @@ export async function getIdentity () {
   if (_connectPromise) return _connectPromise
   _connectPromise = (async () => {
     try {
-      _instance = await Identity.connect()
+      // VITE_IDENTITY_URL: el iframe de identidad de un banco de pruebas (dotrino-test,
+      // smoke:messenger-ladder). En producción no se define y va a id.dotrino.com.
+      const vaultUrl = import.meta.env.VITE_IDENTITY_URL
+      _instance = await Identity.connect(vaultUrl ? { vaultUrl } : {})
       return _instance
     } catch (e) {
       console.warn('Identity vault unreachable:', e)

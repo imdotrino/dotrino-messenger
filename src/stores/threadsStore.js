@@ -26,12 +26,14 @@ import { asError } from '../utils/errors'
 // hilo de la conversación queda solo su descripción ({ name, mime, size, w, h }): ese hilo
 // se copia entero a localStorage en cada cambio, y unos archivos lo llenarían en minutos.
 //
-// Y cada archivo va en TROZOS de 384 KB (`<id>#<i>`): el respaldo en la bóveda no admite
-// entradas de más de 550 KB, y un archivo entero se quedaría solo en este navegador.
+// Y cada archivo va en TROZOS de 256 K caracteres de base64 (`<id>#<i>`): el respaldo en la
+// bóveda no admite entradas de más de 270 KB (@dotrino/store ≥ 0.15.1: al salir crecen ×16/9 y
+// el proxio lleva 512 K caracteres), y un archivo entero se quedaría solo en este navegador.
+// Con 384 K ningún trozo llegaba a la bóveda (smoke:messenger-ladder, 2026-12-09).
 const FILE_PREFIX = 'file:'
 /** @param {string} pubkey */
 const fileKey = (pubkey) => FILE_PREFIX + pubkey
-const FILE_PIECE = 384 * 1024
+const FILE_PIECE = 256 * 1024
 
 // Contactos a los que ya contestamos el saludo esta sesión (por token). Evita la
 // "tormenta de HELLO": un saludo de respuesta es a su vez un saludo, y dos contactos en
@@ -468,8 +470,9 @@ export const useThreadsStore = defineStore('threads', () => {
    * @param {string} pubkey
    */
   const routeOf = (pubkey) => ownOf(pubkey)
-    // A mis aparatos todo va por pubkey: el proxio, o su cola si está apagado.
-    ? Promise.resolve('proxy')
+    // A mis aparatos se les escribe por llave: el pilar dice por dónde va (directo, TURN o el
+    // proxio). Estaba fijo en 'proxy', y con eso el chat avisaba de un tope que no aplicaba.
+    ? connection.wsProxyClient.routeToPubkey(pubkey)
     : friends.routeOf(pubkey)
 
   /**

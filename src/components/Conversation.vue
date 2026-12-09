@@ -256,6 +256,13 @@ const showMore = async () => {
   }
 }
 
+// VENTANA DE MENSAJES (dueño, 2026-12-07, y 30 desde el 2026-12-08): se pintan los últimos
+// `shown`; «Mostrar más» suma 30, y cuando ya están todos los del aparato los pide a la bóveda.
+// Va ANTES de los `watch` con `immediate` que la usan: declarada después, abrir con un chat ya
+// activo lanzaba «Cannot access before initialization» y ni se cargaban sus archivos.
+const WINDOW = 30
+const shown = ref(WINDOW)
+
 // Cuándo se abrió la conversación: solo lo que llega DESPUÉS baja el scroll al último. Lo que
 // aparece al cargar el hilo (el almacén responde después de abrir) no es nuevo y no mueve nada.
 let openedAt = 0
@@ -293,10 +300,6 @@ const fmtDay = (ts) => {
 }
 
 // Group messages by day for the separators.
-// VENTANA DE MENSAJES (dueño, 2026-12-07, y 30 desde el 2026-12-08): se pintan los últimos
-// `shown`; «Mostrar más» suma 30, y cuando ya están todos los del aparato los pide a la bóveda.
-const WINDOW = 30
-const shown = ref(WINDOW)
 const visible = computed(() => {
   const all = threads.activeThread
   return all.length > shown.value ? all.slice(all.length - shown.value) : all
@@ -340,11 +343,9 @@ const grouped = computed(() => {
             :title="rating.source === 'mine' ? t.list.ratingMine : t.list.ratingDerived"
           >{{ stars(rating.value) }}</span>
         </div>
-        <div v-if="own" class="sub">
-          <span class="status-text" data-testid="own-device-status">{{ t.conv.ownDevice }}</span>
-        </div>
-        <div v-else class="sub">
-          <span :class="['status-text', online ? 'on' : 'off']">
+        <div class="sub">
+          <span v-if="own" class="status-text" data-testid="own-device-status">{{ t.conv.ownDevice }}</span>
+          <span v-else :class="['status-text', online ? 'on' : 'off']">
             {{ online ? t.conv.online : t.conv.offline }}
           </span>
           <span
