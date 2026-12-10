@@ -55,7 +55,8 @@ final class EngineTests: XCTestCase {
         }
         var isOnline: Bool { true }
         func onMessage(_ l: @escaping (SealedSession.Message) -> Void) -> () -> Void { let k = UUID(); listeners[k] = l; return { [weak self] in self?.listeners[k] = nil } }
-        func onIncoming(_ l: @escaping (SealedSession.Arriving) -> Void) -> () -> Void { {} }
+        var arriving: [(SealedSession.Arriving) -> Void] = []
+        func onIncoming(_ l: @escaping (SealedSession.Arriving) -> Void) -> () -> Void { arriving.append(l); return {} }
         func onOnline(_ l: @escaping () -> Void) -> () -> Void { {} }
         func onPeerGone(_ l: @escaping (String) -> Void) -> () -> Void { {} }
     }
@@ -117,6 +118,29 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(can)
         try await phone.engine.sendDM(pc.pubkey, "Me gusta")
         await until("the PC gets the answer") { pc.phone.got.contains("DM") }
+    }
+
+    /// Entero pero sin abrir: «Abriendo el mensaje…» hasta que aparece; y la lista va por cuándo llegó (dueño, 2026-12-10).
+    func testWholeButNotYetShownSaysOpeningAndTheListGoesByArrival() async throws {
+        let net = Net(), phoneKeys = SoftKeys(), pcKeys = SoftKeys()
+        let record = recordOf((phoneKeys, "Teléfono"), (pcKeys, "PC de casa"))
+        let media = FileManager.default.temporaryDirectory.appendingPathComponent("media-" + UUID().uuidString)
+        let phone = await Person(net, "Tel", keys: phoneKeys, acta: record, media: media), pc = await Person(net, "PC", keys: pcKeys, acta: record)
+        func part(_ got: Int, done: Bool = false) {
+            phone.phone.arriving.forEach { $0(SealedSession.Arriving(fromToken: nil, fromPubkey: pcKeys.publickey, senderEncPub: pcKeys.encPub, id: "f1", got: got, of: 4, done: done)) }
+        }
+        let before = nowMs()
+        part(2)
+        await until("it shows arriving") { await phone.engine.arriving[pc.pubkey]?.got == 2 }
+        part(4, done: true)
+        await until("whole: it says it is opening it") { await phone.engine.arriving[pc.pubkey]?.processing == true }
+        let moving = await phone.engine.lastActivity(pc.pubkey)
+        XCTAssertGreaterThanOrEqual(moving, before, "arriving counts as now")
+        try await pc.engine.friends.sendOwn(phone.pubkey, ["type": "DM", "mid": "f-1", "text": "", "ts": 5,
+                                                          "file": ["name": "v.mp4", "mime": "video/mp4", "data": .string(Data([1, 2, 3]).base64EncodedString())]])
+        await until("the message shows: the bubble goes") { let shown = await !phone.engine.thread(pc.pubkey).isEmpty; let none = await phone.engine.arriving.isEmpty; return shown && none }
+        let after = await phone.engine.lastActivity(pc.pubkey)
+        XCTAssertGreaterThanOrEqual(after, before, "written at ts 5, but it ARRIVED now")
     }
 
     func testARequestIsControlNotChatAndAcceptMakesContacts() async throws {

@@ -223,8 +223,10 @@ final class AppModel: ObservableObject {
             guard let pk = c["publickey"]?.string else { continue }
             let th = await e.thread(pk)
             let name = c["nickname"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? String(pk.prefix(8))
+            // By when the chat last moved HERE (a message received, or arriving now), not when it was written.
+            let moved = await e.lastActivity(pk)
             list.append(Contact(id: pk, name: name, online: await e.isOnline(pk), last: th.last?["text"]?.string,
-                                lastTs: th.last?["ts"]?.int ?? c["lastSeen"]?.int ?? 0, unread: await e.unread(pk),
+                                lastTs: moved > 0 ? moved : (c["lastSeen"]?.int ?? 0), unread: await e.unread(pk),
                                 blocked: c["blocked"]?.bool == true))
         }
         contacts = list.sorted { $0.lastTs > $1.lastTs }
@@ -232,9 +234,9 @@ final class AppModel: ObservableObject {
         for d in await e.ownDevices() {
             let th = await e.thread(d.pub)
             mine.append(Contact(id: d.pub, name: d.label ?? String(d.pub.prefix(8)), online: false, last: Self.preview(th.last),
-                                lastTs: th.last?["ts"]?.int ?? 0, unread: await e.unread(d.pub), own: true))
+                                lastTs: await e.lastActivity(d.pub), unread: await e.unread(d.pub), own: true))
         }
-        devices = mine
+        devices = mine.sorted { $0.lastTs > $1.lastTs }
         if let pk = open {
             let thread = await e.thread(pk)
             let byId = Dictionary(thread.compactMap { m in m["id"]?.string.map { ($0, m) } }, uniquingKeysWith: { a, _ in a })

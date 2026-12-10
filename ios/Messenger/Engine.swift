@@ -88,7 +88,10 @@ actor MessengerEngine {
 
     private(set) var peerCompat: [String: String] = [:]
     /// A file on its way in parts, per chat (the contact's account, or my device): «receiving… N %».
-    struct Arriving: Sendable, Equatable { let id: String; let got: Int; let of: Int }
+    /// `processing`: every part is here and the message is being opened and kept (seconds for a
+    /// video); the bubble stays until it shows (dueño, 2026-12-10: «después de finalizar con la carga
+    /// la carga desaparece y demora varios segundos en aparecer el mensaje, es inquietante»).
+    struct Arriving: Sendable, Equatable { let id: String; let got: Int; let of: Int; var processing = false; var since: Int64 = nowMs() }
     private(set) var arriving: [String: Arriving] = [:]
     private var arrivingThread: [String: String] = [:]
     var active: String?
@@ -175,15 +178,28 @@ actor MessengerEngine {
         // CADA AVISO VA EN SU Task y el actor se reentra en el `await` de arriba: llegan aquí
         // desordenados (dueño, 2026-12-06: «Recibiendo un archivo… 66 %» pegado debajo de un video
         // que ya había llegado). Lo terminado se recuerda y no vuelve, y el aviso no retrocede.
-        if a.done || a.failed {
+        if a.failed {
             noteDone(a.id)
             arrivingThread[a.id] = nil
             if arriving[key]?.id == a.id { arriving[key] = nil; changed() }
             return
         }
+        if a.done {
+            guard !arrivingDone.contains(a.id) else { return }
+            noteDone(a.id)
+            arrivingThread[a.id] = nil
+            arriving[key] = Arriving(id: a.id, got: a.of, of: a.of, processing: true, since: arriving[key]?.since ?? nowMs())
+            changed()
+            let id = a.id
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(MessengerEngine.processingSeconds * 1_000_000_000))
+                await self?.forgetIfNeverShows(key: key, id: id)
+            }
+            return
+        }
         if arrivingDone.contains(a.id) { return }
         if let cur = arriving[key], cur.id == a.id, cur.got >= a.got { return }
-        arriving[key] = Arriving(id: a.id, got: a.got, of: a.of)
+        arriving[key] = Arriving(id: a.id, got: a.got, of: a.of, since: arriving[key]?.since ?? nowMs())
         changed()
         // Lo que deja de recibir partes no se queda «recibiendo» para siempre: dotrino-native solo
         // caduca un mensaje a medias cuando llega OTRA parte.
@@ -198,6 +214,31 @@ actor MessengerEngine {
     private var arrivingDone = Set<String>()
     private var arrivingDoneOrder: [String] = []
     static let arrivingStallSeconds: Double = 5 * 60
+    /// Lo «abriendo» que no se vuelve mensaje en este plazo se quita.
+    static let processingSeconds: Double = 60
+
+    /// «Processing» that never becomes a message (a file that did not open) does not stay forever.
+    private func forgetIfNeverShows(key: String, id: String) {
+        guard let cur = arriving[key], cur.id == id, cur.processing else { return }
+        arriving[key] = nil
+        print("[messenger] a whole message never showed in its chat")
+        changed()
+    }
+
+    /// The message that was «processing» in `pk`'s chat is there now: the bubble goes.
+    private func landed(_ pk: String) {
+        guard arriving[pk]?.processing == true else { return }
+        arriving[pk] = nil
+        changed()
+    }
+
+    /// WHEN THE CHAT LAST MOVED, for the order of the list (dueño, 2026-12-10: «los chats se ordenan
+    /// de acuerdo a la recepción de mensajes»): when a message ARRIVED here (`rx`), not when it was
+    /// written. Something arriving right now counts as now.
+    func lastActivity(_ pk: String) -> Int64 {
+        let inThread = threads.list(pk).map { $0["rx"]?.int ?? $0["ts"]?.int ?? 0 }.max() ?? 0
+        return max(inThread, arriving[pk]?.since ?? 0)
+    }
 
     private func noteDone(_ id: String) {
         guard arrivingDone.insert(id).inserted else { return }
@@ -461,14 +502,15 @@ actor MessengerEngine {
         guard let pk = m.payload["to"]?.string, (try? peers.get(pk))?["isContact"]?.bool == true,
               let mid = m.payload["mid"]?.string else { return }
         let file = m.payload["file"]
-        if threads.list(pk).contains(where: { $0["id"]?.string == mid }) { if file?.object != nil { keepLateFile(pk, mid, file) }; return }
+        if threads.list(pk).contains(where: { $0["id"]?.string == mid }) { if file?.object != nil { keepLateFile(pk, mid, file); landed(pk) }; return }
         guard let text = m.payload["text"]?.string ?? (file?.object != nil ? "" : nil) else { return }
         let clean = Self.sanitizeMessage(text)
         let media = keepFile(mid, file)
         if clean.isEmpty && media == nil { return }
-        var e: [String: JSON] = ["id": .string(mid), "dir": "out", "text": .string(clean), "ts": .int(m.payload["ts"]?.int ?? nowMs())]
+        var e: [String: JSON] = ["id": .string(mid), "dir": "out", "text": .string(clean), "ts": .int(m.payload["ts"]?.int ?? nowMs()), "rx": .int(nowMs())]
         if let media { e["media"] = media }
         threads.put(pk, .object(e))
+        if file?.object != nil { landed(pk) }
         onChange()
     }
 
@@ -486,16 +528,17 @@ actor MessengerEngine {
         if !threads.list(pk).contains(where: { $0["id"]?.string == mid }) {
             let media = keepFile(mid, file)
             if clean.isEmpty && media == nil { return }
-            var e: [String: JSON] = ["id": .string(mid), "dir": "in", "text": .string(clean), "ts": .int(ts), "queued": .bool(m.queued)]
+            var e: [String: JSON] = ["id": .string(mid), "dir": "in", "text": .string(clean), "ts": .int(ts), "rx": .int(nowMs()), "queued": .bool(m.queued)]
             if let q = m.queuedAt { e["queuedAt"] = .int(q) }
             if let media { e["media"] = media }
             if let re { e["re"] = .string(re) }
             if let from { e["from"] = .string(from) }
             if active == pk { e["_read"] = true }
             threads.put(pk, .object(e))
+            if file?.object != nil { landed(pk) }
             onChange()
             if active != pk { onNotice(Notice(kind: "message", id: mid, fromPubkey: pk, fromNickname: nickname, text: clean.isEmpty ? (media?["name"]?.string ?? "") : clean)) }
-        } else if file?.object != nil { keepLateFile(pk, mid, file) }
+        } else if file?.object != nil { keepLateFile(pk, mid, file); landed(pk) }
         if let t = m.fromToken { await friends.markOnline(pk, t) }
         try? await sendToContact(pk, ["type": "DM_ACK", "id": .string(mid)], quiet: true)
     }

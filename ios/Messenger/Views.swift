@@ -204,11 +204,19 @@ struct ContactsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(c.name).bold().foregroundColor(Palette.text).lineLimit(1)
                 if c.blocked { Text(t("list.blocked")).font(.caption.bold()).foregroundColor(Palette.danger).accessibilityIdentifier("contact-blocked") }
-                Text(c.last ?? (c.own ? t("list.ownDevice") : t("list.noMessages"))).font(.subheadline).foregroundColor(Palette.muted).lineLimit(1)
+                // Something on its way says so in the list, not just a time that moved.
+                if let a = m.arriving[c.id] {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text(a.processing ? t("list.processing") : t("list.arriving", ["pct": "\(a.got * 100 / a.of)"])).font(.subheadline.bold()).foregroundColor(Palette.accent).lineLimit(1)
+                    }.accessibilityIdentifier("contact-arriving")
+                } else {
+                    Text(c.last ?? (c.own ? t("list.ownDevice") : t("list.noMessages"))).font(.subheadline).foregroundColor(Palette.muted).lineLimit(1)
+                }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 4) {
-                if c.last != nil { Text(clock(c.lastTs)).font(.caption).foregroundColor(Palette.muted) }
+                if c.lastTs > 0 && (c.last != nil || m.arriving[c.id] != nil) { Text(clock(c.lastTs)).font(.caption).foregroundColor(Palette.muted) }
                 if c.unread > 0 { Text("\(c.unread)").font(.caption.bold()).foregroundColor(.white).padding(.horizontal, 7).padding(.vertical, 1).background(Capsule().fill(Palette.accent)) }
             }
         }.padding(12).background(RoundedRectangle(cornerRadius: 16).fill(Palette.card))
@@ -291,8 +299,11 @@ struct ConversationView: View {
                         }
                         // A file on its way in parts: at the end, until it is whole.
                         if let a = m.arriving[pk] {
-                            Text(t("conv.arriving", ["pct": "\(a.got * 100 / a.of)"]))
-                                .italic().foregroundColor(Palette.muted)
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text(a.processing ? t("conv.processing") : t("conv.arriving", ["pct": "\(a.got * 100 / a.of)"]))
+                                    .italic().foregroundColor(Palette.muted)
+                            }
                                 .padding(.horizontal, 14).padding(.vertical, 10)
                                 .background(RoundedRectangle(cornerRadius: 18).fill(Palette.card))
                                 .frame(maxWidth: .infinity, alignment: .leading)
