@@ -20,8 +20,10 @@ const items = computed(() => {
         ...c,
         online: contacts.isOnline(c.publickey),
         lastText: last?.text || null,
-        lastTs: last?.ts || c.lastSeen,
+        // Cuándo se movió AQUÍ (lo recibido, o lo que llega ahora), no cuándo se escribió.
+        lastTs: threads.lastActivity(c.publickey) || c.lastSeen,
         unread: thread.filter(e => e.dir === 'in' && !e._read).length,
+        coming: threads.incoming[c.publickey] || null,
         rating: r,
         blocked: contacts.isBlocked(c.publickey),
         // Dotrino, el contacto fijo: su propio testid para que las pruebas lo distingan.
@@ -39,11 +41,15 @@ const devices = computed(() => threads.ownThreads
     return {
       ...d,
       lastText: last ? (last.text || last.file?.name || '') : null,
-      lastTs: last?.ts || 0,
+      lastTs: threads.lastActivity(d.publickey),
+      coming: threads.incoming[d.publickey] || null,
       unread: thread.filter(e => e.dir === 'in' && !e._read).length
     }
   })
   .sort((a, b) => b.lastTs - a.lastTs))
+
+/** Lo que está llegando, en la lista: «Recibiendo… N %» o «Abriendo un mensaje…». @param {{ got: number, of: number, processing?: boolean }} x */
+const comingText = (x) => x.processing ? t.value.list.processing : t.value.list.arriving.replace('{pct}', String(Math.floor(x.got * 100 / x.of)))
 
 /** @param {number|null} val */
 const stars = (val) => {
@@ -87,7 +93,8 @@ const fmtTime = (ts) => {
             <span class="time">{{ fmtTime(d.lastTs) }}</span>
           </div>
           <div class="row2">
-            <span class="snippet">{{ d.lastText || t.list.ownDevice }}</span>
+            <span v-if="d.coming" class="snippet coming" data-testid="contact-arriving"><span class="spin" aria-hidden="true"></span>{{ comingText(d.coming) }}</span>
+            <span v-else class="snippet">{{ d.lastText || t.list.ownDevice }}</span>
             <span v-if="d.unread > 0" class="unread">{{ d.unread }}</span>
           </div>
         </div>
@@ -116,7 +123,8 @@ const fmtTime = (ts) => {
           <span class="time">{{ fmtTime(c.lastTs) }}</span>
         </div>
         <div class="row2">
-          <span class="snippet" v-if="c.lastText">{{ c.lastText }}</span>
+          <span v-if="c.coming" class="snippet coming" data-testid="contact-arriving"><span class="spin" aria-hidden="true"></span>{{ comingText(c.coming) }}</span>
+          <span class="snippet" v-else-if="c.lastText">{{ c.lastText }}</span>
           <span class="snippet muted" v-else>{{ t.list.noMessages }}</span>
           <span v-if="c.unread > 0" class="unread">{{ c.unread }}</span>
         </div>
@@ -220,6 +228,9 @@ const fmtTime = (ts) => {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .snippet.muted { font-style: italic; }
+.snippet.coming { color: var(--dt-primary, var(--accent)); font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.spin { width: 12px; height: 12px; flex: none; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .unread {
   flex-shrink: 0;
   background: var(--accent);

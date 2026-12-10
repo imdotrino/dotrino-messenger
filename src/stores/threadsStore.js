@@ -617,8 +617,30 @@ export const useThreadsStore = defineStore('threads', () => {
   // el chat algo como (...)?»). Un archivo grande llega en partes y el mensaje solo aparece con la
   // última: mientras tanto, el chat de quien lo manda enseña «recibiendo…» con cuánto va.
   // Quién es se resuelve como un mensaje (`friends.authenticate`): un extraño no enseña nada.
-  /** @type {import('vue').Ref<Record<string, { id: string, got: number, of: number }>>} */
+  // Y CUANDO YA ESTÁ ENTERO, «abriendo el mensaje…» hasta que aparece (dueño, 2026-12-10: «después
+  // de finalizar con la carga la carga desaparece y demora varios segundos en aparecer el mensaje»).
+  /** @type {import('vue').Ref<Record<string, { id: string, got: number, of: number, processing?: boolean, since: number }>>} */
   const incoming = ref({})
+  /** Lo «abriendo» que no se vuelve mensaje en este plazo se quita (y se dice en la consola). */
+  const PROCESSING_MS = 60_000
+  /** @param {string} key */
+  const dropIncoming = (key) => {
+    const { [key]: _gone, ...rest } = incoming.value
+    incoming.value = rest
+  }
+  /** El mensaje que se estaba abriendo en el chat de `pubkey` ya está: la burbuja se va. @param {string} pubkey */
+  const landed = (pubkey) => { if (incoming.value[pubkey]?.processing) dropIncoming(pubkey) }
+  /**
+   * CUÁNDO SE MOVIÓ EL CHAT, para el orden de la lista (dueño, 2026-12-10: «los chats se ordenan de
+   * acuerdo a la recepción de mensajes»): cuándo LLEGÓ aquí un mensaje (`rx`), no cuándo lo escribió
+   * quien lo manda. Lo que está llegando ahora cuenta como ahora.
+   * @param {string} pubkey
+   */
+  const lastActivity = (pubkey) => {
+    let at = 0
+    for (const e of threads.value[pubkey] || []) at = Math.max(at, e.rx || e.ts || 0)
+    return Math.max(at, incoming.value[pubkey]?.since || 0)
+  }
   /** @type {Map<string, Promise<string | null>>} el hilo de cada mensaje en partes, resuelto una vez */
   const incomingThread = new Map()
   /**
@@ -637,15 +659,24 @@ export const useThreadsStore = defineStore('threads', () => {
       incomingThread.set(p.id, thread)
     }
     const key = await thread
-    if (p.done || p.failed) {
+    if (p.failed) {
       incomingThread.delete(p.id)
-      if (key && incoming.value[key]?.id === p.id) {
-        const { [key]: _gone, ...rest } = incoming.value
-        incoming.value = rest
-      }
+      if (key && incoming.value[key]?.id === p.id) dropIncoming(key)
       return
     }
-    if (key) incoming.value = { ...incoming.value, [key]: { id: p.id, got: p.got, of: p.of } }
+    if (!key) return
+    const since = incoming.value[key]?.since || Date.now()
+    if (p.done) {
+      incomingThread.delete(p.id)
+      incoming.value = { ...incoming.value, [key]: { id: p.id, got: p.of, of: p.of, processing: true, since } }
+      setTimeout(() => {
+        if (incoming.value[key]?.id !== p.id || !incoming.value[key]?.processing) return
+        dropIncoming(key)
+        console.warn('[messenger] a whole message never showed in its chat')
+      }, PROCESSING_MS)
+      return
+    }
+    incoming.value = { ...incoming.value, [key]: { id: p.id, got: p.got, of: p.of, since } }
   }
 
   /** Their version (§14): noted, not blocking — talking to a version that does not understand looks like silence. */
@@ -757,7 +788,8 @@ export const useThreadsStore = defineStore('threads', () => {
     // El mismo mensaje puede llegar dos veces (cola offline + en vivo): una vez basta.
     if (!(threads.value[pubkey] || []).some(e => e.id === mid)) {
       if (file) await saveFile(pubkey, mid, file)
-      append(pubkey, { id: mid, dir: 'in', text: cleanText, ts, queued: !!meta.queued, queuedAt: meta.queuedAt || null, ...(file ? { file: { name: file.name, mime: file.mime, size: file.size, w: file.w, h: file.h } } : {}), ...(re ? { re } : {}), ...(from ? { from } : {}), ...(read ? { _read: true } : {}) })
+      append(pubkey, { id: mid, dir: 'in', rx: Date.now(), text: cleanText, ts, queued: !!meta.queued, queuedAt: meta.queuedAt || null, ...(file ? { file: { name: file.name, mime: file.mime, size: file.size, w: file.w, h: file.h } } : {}), ...(re ? { re } : {}), ...(from ? { from } : {}), ...(read ? { _read: true } : {}) })
+      if (file) landed(pubkey)
       notify('message', {
         id: mid,
         fromPubkey: pubkey,
@@ -766,7 +798,7 @@ export const useThreadsStore = defineStore('threads', () => {
         file: file ? file.name : null,
         ts
       })
-    }
+    } else if (file) landed(pubkey)
     if (fromToken) contacts.markOnline(pubkey, fromToken)
     try { await sendToContact(pubkey, { type: 'DM_ACK', id: mid }, { quiet: true }) }
     catch (e) { console.warn('[messenger] ack failed:', asError(e).code || '', asError(e).message) }
@@ -788,9 +820,10 @@ export const useThreadsStore = defineStore('threads', () => {
       return
     }
     const pubkey = contact.publickey
-    if ((threads.value[pubkey] || []).some(e => e.id === payload.mid)) return
+    if ((threads.value[pubkey] || []).some(e => e.id === payload.mid)) { if (file) landed(pubkey); return }
     if (file) await saveFile(pubkey, payload.mid, file)
-    append(pubkey, { id: payload.mid, dir: 'out', text: sanitizeMessage(payload.text), ts: Number(payload.ts) || Date.now(), ...(file ? { file: { name: file.name, mime: file.mime, size: file.size, w: file.w, h: file.h } } : {}) })
+    append(pubkey, { id: payload.mid, dir: 'out', rx: Date.now(), text: sanitizeMessage(payload.text), ts: Number(payload.ts) || Date.now(), ...(file ? { file: { name: file.name, mime: file.mime, size: file.size, w: file.w, h: file.h } } : {}) })
+    if (file) landed(pubkey)
   }
 
   /** @param {import('../types').DmAckPayload} payload */
@@ -947,7 +980,7 @@ export const useThreadsStore = defineStore('threads', () => {
     ownDevices, ownThreads, ownOf, refreshOwnDevices,
     files, readingFiles, loadFiles, loadOlder, hasOlder, routeOf, forgetToken,
     setActive, sendDM, sendFile, flushOutbox, markThreadRead,
-    handleIncoming, incoming, handleIncomingProgress, sendHelloTo, sendContactRequest,
+    handleIncoming, incoming, lastActivity, handleIncomingProgress, sendHelloTo, sendContactRequest,
     askRatingsAbout, load,
     requests, acceptRequest, dismissRequest
   }

@@ -25,6 +25,8 @@ export interface ThreadEntry {
   dir: 'in' | 'out'
   text: string
   ts: number
+  /** cuándo llegó a este aparato (lo recibido): la lista se ordena por esto */
+  rx?: number
   /** enviado, sin acuse todavía */
   pending?: boolean
   file?: FileMeta

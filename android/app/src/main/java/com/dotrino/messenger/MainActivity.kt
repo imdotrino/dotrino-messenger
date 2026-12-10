@@ -308,12 +308,13 @@ class MainActivity : Activity() {
             col.add(box)
         }
         // MY OTHER DEVICES (the record's): a thread each, above the contacts, no request involved.
-        val devices = e.ownDevices()
+        val devices = e.ownDevices().sortedByDescending { e.lastActivity(it.pub) }
         if (devices.isNotEmpty()) {
             col.add(label(t("list.ownDevices"), 18f, bold = true).apply { setPadding(px(4), 0, 0, 0); tag = "own-devices-title" }, top = if (reqs.isEmpty()) 4 else 20)
             for (d in devices) col.add(contactRow(e, buildJsonObject { put("publickey", d.pub); put("nickname", d.label ?: d.pub.take(8)) }, own = true), top = 8)
         }
-        val contacts = e.contacts().sortedByDescending { c -> e.thread(str(c, "publickey")).lastOrNull()?.let { long(it, "ts") } ?: long(c, "lastSeen") ?: 0 }
+        // By when the chat last moved HERE (a message received, or arriving now), not by when it was written.
+        val contacts = e.contacts().sortedByDescending { c -> e.lastActivity(str(c, "publickey")).takeIf { it > 0 } ?: long(c, "lastSeen") ?: 0 }
         col.add(label(t("sidebar.title"), 18f, bold = true).apply { setPadding(px(4), 0, 0, 0) }, top = if (reqs.isEmpty() && devices.isEmpty()) 4 else 20)
         if (contacts.isEmpty()) {
             col.add(label(t("list.emptyBefore") + " " + t("list.emptyPress") + " + " + t("list.emptyAfter"), 15f, col(R.color.m_muted)).apply { gravity = Gravity.CENTER; setPadding(px(16), px(32), px(16), px(16)) })
@@ -372,11 +373,18 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL; setPadding(px(12), 0, px(8), 0)
                 add(label(name, 16f, bold = true).apply { isSingleLine = true })
                 if ((c["blocked"] as? JsonPrimitive)?.content == "true") add(label(t("list.blocked"), 12f, col(R.color.m_danger), bold = true).apply { tag = "contact-blocked" })
-                add(label(last?.let { l -> str(l, "text").ifEmpty { (l["media"] as? JsonObject)?.let { "📎 " + str(it, "name") } ?: "" } } ?: if (own) t("list.ownDevice") else t("list.noMessages"), 14f, col(R.color.m_muted)).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END })
+                // Something on its way says so in the list, not just a time that moved.
+                val coming = e.arriving[pk]
+                if (coming != null) add(LinearLayout(this@MainActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL; tag = "contact-arriving"
+                    addView(android.widget.ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleSmall).apply { isIndeterminate = true }, LinearLayout.LayoutParams(px(14), px(14)).apply { rightMargin = px(6) })
+                    addView(label(if (coming.processing) t("list.processing") else t("list.arriving", "pct" to (coming.got * 100 / coming.of).toString()), 14f, col(R.color.m_accent), bold = true).apply { isSingleLine = true })
+                })
+                else add(label(last?.let { l -> str(l, "text").ifEmpty { (l["media"] as? JsonObject)?.let { "📎 " + str(it, "name") } ?: "" } } ?: if (own) t("list.ownDevice") else t("list.noMessages"), 14f, col(R.color.m_muted)).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END })
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.END
-                last?.let { add(label(clock(long(it, "ts") ?: 0), 12f, col(R.color.m_muted))) }
+                e.lastActivity(pk).takeIf { it > 0 }?.let { add(label(clock(it), 12f, col(R.color.m_muted))) }
                 if (unread > 0) add(label("$unread", 12f, col(R.color.m_on_accent), bold = true).apply {
                     gravity = Gravity.CENTER; background = rounded(col(R.color.m_accent), px(10)); setPadding(px(7), px(1), px(7), px(1))
                 }, top = 4, width = ViewGroup.LayoutParams.WRAP_CONTENT)

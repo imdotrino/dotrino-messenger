@@ -119,6 +119,9 @@ object Messenger {
         if (!e.hasNickname) p.name?.let { e.nickname = it }
         if (backup != null) scope.launch { while (true) { syncSoon(0); delay(5 * 60_000) } }
         e.onWarn = { w, t -> android.util.Log.w("messenger", w, t) }
+        // Started by the ring with no screen: its notices go to the system (the screen replaces this when it opens).
+        val notify = Notify(ctx)
+        e.onNotice = { n -> notify.show(n) }
         e.start()
         s.start()
         profile = p; session = s; engine = e

@@ -457,10 +457,10 @@ const grouped = computed(() => {
           </div>
         </div>
       </template>
-      <div v-if="arriving" class="msg in" data-testid="msg-arriving">
+      <div v-if="arriving" class="msg in" :data-testid="arriving.processing ? 'msg-processing' : 'msg-arriving'">
         <div class="bubble arriving">
           <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
-          {{ t.conv.arriving.replace('{pct}', String(Math.floor(arriving.got * 100 / arriving.of))) }}
+          {{ arriving.processing ? t.conv.processing : t.conv.arriving.replace('{pct}', String(Math.floor(arriving.got * 100 / arriving.of))) }}
         </div>
       </div>
     </div>

@@ -31,13 +31,37 @@ class PushService : FirebaseMessagingService() {
             FirebaseMessaging.getInstance().token.addOnSuccessListener { t -> save(ctx, t); Messenger.session?.setPushToken(t) }
         }
 
+        /** What the ring waits for the queue (FCM gives a high-priority message about 20 s). */
+        const val FETCH_MS = 15_000L
+        /** Even when already online, it waits this long: the queue can still be on its way. */
+        const val MIN_WAIT_MS = 3_000L
+
         private fun save(ctx: Context, t: String) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, t).apply()
+    }
+
+    /** True when a message (or a request) arrived and announced itself; it waits for the queue to settle. */
+    private suspend fun fetch(): Boolean {
+        val e = Messenger.boot(this)
+        val before = e.received
+        val start = System.currentTimeMillis()
+        while (true) {
+            val settled = Messenger.session?.status?.state == "online" && e.everOnline && !e.fetching && e.arriving.isEmpty()
+            if (settled && (e.received > before || System.currentTimeMillis() - start >= MIN_WAIT_MS)) return e.received > before
+            kotlinx.coroutines.delay(200)
+        }
     }
 
     override fun onNewToken(token: String) { save(this, token); Messenger.session?.setPushToken(token) }
 
     override fun onMessageReceived(m: RemoteMessage) {
         I18n.load(this)
+        // BAJAR ANTES DE AVISAR (dueño, 2026-12-10: «leo una notificación y en el chat ni en la lista
+        // se ve ningún movimiento»). The ring wakes the app: it connects, opens the queue and the
+        // message announces itself (who and what), so it is already in the chat when tapped. Only
+        // if nothing arrived in time does the empty notice of before go out.
+        val got = try { kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(FETCH_MS) { fetch() } } == true }
+            catch (e: Exception) { android.util.Log.w("messenger", "ring: could not fetch the queue", e); false }
+        if (got) return
         val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         Notify(this)   // makes sure the channel exists

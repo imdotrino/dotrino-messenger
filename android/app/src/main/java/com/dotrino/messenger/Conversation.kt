@@ -126,14 +126,18 @@ class Conversation(
             rows[str(m, "id")] = row
             list.add(row, top = 6)
         }
-        // A file on its way in parts: «Receiving a file… N %» at the end, until it is whole.
+        // A file on its way in parts: «Receiving a file… N %» at the end, then «Opening the
+        // message…» once it is whole, until the message itself shows (with a spinner: it moves).
         val arriving = e.arriving[pk]
         if (arriving != null) list.add(LinearLayout(a).apply {
-            gravity = Gravity.START; tag = "msg-arriving"
-            addView(a.label(t("conv.arriving", "pct" to (arriving.got * 100 / arriving.of).toString()), 14f, a.col(R.color.m_muted)).apply {
-                setTypeface(typeface, android.graphics.Typeface.ITALIC)
+            gravity = Gravity.START; tag = if (arriving.processing) "msg-processing" else "msg-arriving"
+            addView(LinearLayout(a).apply {
+                gravity = Gravity.CENTER_VERTICAL
                 background = rounded(a.col(R.color.m_card), a.px(18), 0, 0)
                 setPadding(a.px(14), a.px(10), a.px(14), a.px(10))
+                addView(android.widget.ProgressBar(a, null, android.R.attr.progressBarStyleSmall).apply { isIndeterminate = true }, LinearLayout.LayoutParams(a.px(16), a.px(16)).apply { rightMargin = a.px(8) })
+                val text = if (arriving.processing) t("conv.processing") else t("conv.arriving", "pct" to (arriving.got * 100 / arriving.of).toString())
+                addView(a.label(text, 14f, a.col(R.color.m_muted)).apply { setTypeface(typeface, android.graphics.Typeface.ITALIC) })
             })
         }, top = 6)
         val scroll = ScrollView(a).apply { addView(list); isFillViewport = true }

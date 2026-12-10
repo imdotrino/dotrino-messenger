@@ -113,12 +113,12 @@ class EngineTest {
         }
     }
 
-    private class Person(net: Net, name: String, keys: SoftKeys = SoftKeys(), acta: JsonObject? = null, pinned: String = MessengerEngine.DOTRINO_ACCOUNT, media: java.io.File? = null, stallMs: Long = 300_000, quietMs: Long = MessengerEngine.QUIET_MS) {
+    private class Person(net: Net, name: String, keys: SoftKeys = SoftKeys(), acta: JsonObject? = null, pinned: String = MessengerEngine.DOTRINO_ACCOUNT, media: java.io.File? = null, stallMs: Long = 300_000, quietMs: Long = MessengerEngine.QUIET_MS, processingMs: Long = MessengerEngine.PROCESSING_MS) {
         val phone = net.Phone(name, keys, acta)
         val kv: Kv = MemoryKv()
         val threads = MemoryThreads()
         val peers = PeerBook(PeerBook.MemoryStorage(), phone.profile)
-        val engine = MessengerEngine(phone, phone.profile, peers, threads, kv, "0.3.0", pinnedAccount = pinned, mediaDir = media, arrivingStallMs = stallMs, quietMs = quietMs).also { it.nickname = name; it.start() }
+        val engine = MessengerEngine(phone, phone.profile, peers, threads, kv, "0.3.0", pinnedAccount = pinned, mediaDir = media, arrivingStallMs = stallMs, quietMs = quietMs, processingMs = processingMs).also { it.nickname = name; it.start() }
         /** The contacts, without the fixed one (Dotrino). */
         suspend fun people() = engine.contacts().filterNot { engine.isPinned(it["publickey"]!!.jsonPrimitive.content) }
         val notices = CopyOnWriteArrayList<MessengerEngine.Notice>()
@@ -328,7 +328,8 @@ class EngineTest {
     @Test fun whatIsArrivingInPartsShowsInItsChatUntilItIsWhole() = runBlocking {
         val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
         val record = recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa")
-        val phone = Person(net, "Tel", phoneKeys, record)
+        val media = java.nio.file.Files.createTempDirectory("media").toFile()
+        val phone = Person(net, "Tel", phoneKeys, record, media = media); val pc = Person(net, "PC", pcKeys, record)
         fun part(got: Int, done: Boolean = false, failed: Boolean = false, enc: String = pcKeys.encPub) =
             phone.phone.arriving.forEach { it(SealedSession.Arriving(null, pcKeys.publickey, enc, "f1", got, 4, done, failed)) }
         part(1)
@@ -336,7 +337,13 @@ class EngineTest {
         part(3)
         until("and how far it got") { phone.engine.arriving[pcKeys.publickey]?.got == 3 }
         part(4, done = true)
-        until("whole: the notice goes") { phone.engine.arriving.isEmpty() }
+        // Whole, but not yet opened and kept: «opening the message…» until it shows (dueño, 2026-12-10).
+        until("whole: it says it is opening it") { phone.engine.arriving[pcKeys.publickey]?.processing == true }
+        pc.engine.friends.sendOwn(phone.pubkey, kotlinx.serialization.json.buildJsonObject {
+            put("type", "DM"); put("mid", "f-1"); put("text", ""); put("ts", 5L)
+            put("file", kotlinx.serialization.json.buildJsonObject { put("name", "v.mp4"); put("mime", "video/mp4"); put("data", java.util.Base64.getEncoder().encodeToString(ByteArray(10) { 1 })) })
+        })
+        until("the message shows: the bubble goes") { phone.engine.thread(pcKeys.publickey).isNotEmpty() && phone.engine.arriving.isEmpty() }
         // Sealed with a key the record does not give that device: not shown.
         part(1, enc = SoftKeys().encPub)
         kotlinx.coroutines.delay(200)
@@ -358,17 +365,42 @@ class EngineTest {
         part("v1", 6, done = true)
         part("v1", 4)
         kotlinx.coroutines.delay(300)
-        assertTrue("a file that arrived does not show as arriving", phone.engine.arriving.isEmpty())
+        assertEquals("a file that arrived does not go back to arriving", true, phone.engine.arriving[pcKeys.publickey]?.processing)
         // Y una ráfaga de las seis a la vez, con la última diciendo «entero».
         for (g in 1..5) part("v2", g)
         part("v2", 6, done = true)
         kotlinx.coroutines.delay(300)
-        assertTrue("after a burst, nothing stays arriving", phone.engine.arriving.isEmpty())
+        assertEquals("after a burst, it is being opened", true, phone.engine.arriving[pcKeys.publickey]?.processing)
         // El aviso no retrocede: la 5 y luego la 3 dejan 5.
         part("v3", 5); part("v3", 3)
         until("it shows the furthest part") { phone.engine.arriving[pcKeys.publickey]?.got == 5 }
         kotlinx.coroutines.delay(200)
         assertEquals(5, phone.engine.arriving[pcKeys.publickey]?.got)
+    }
+
+    /** «Abriendo el mensaje…» que nunca se vuelve mensaje no se queda para siempre: se quita y se dice en el log. */
+    @Test fun whatNeverShowsStopsShowingAsOpening() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val phone = Person(net, "Tel", phoneKeys, recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa"), processingMs = 300)
+        val warns = CopyOnWriteArrayList<String>(); phone.engine.onWarn = { w, _ -> warns.add(w) }
+        phone.phone.arriving.forEach { it(SealedSession.Arriving(null, pcKeys.publickey, pcKeys.encPub, "p1", 3, 3, true, false)) }
+        until("it says it is opening it") { phone.engine.arriving[pcKeys.publickey]?.processing == true }
+        until("and after the wait it goes, said in the log") { phone.engine.arriving.isEmpty() && warns.any { it.contains("never showed") } }
+    }
+
+    /** La lista va por cuándo LLEGÓ el último mensaje, no por cuándo se escribió (dueño, 2026-12-10). */
+    @Test fun theListGoesByWhenAMessageArrivedHere() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val record = recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa")
+        val phone = Person(net, "Tel", phoneKeys, record); val pc = Person(net, "PC", pcKeys, record)
+        val before = System.currentTimeMillis()
+        // Written long ago (it waited in the queue), received now.
+        pc.engine.friends.sendOwn(phone.pubkey, kotlinx.serialization.json.buildJsonObject { put("type", "DM"); put("mid", "old"); put("text", "de anoche"); put("ts", 5L) })
+        until("it arrives") { phone.engine.thread(pc.pubkey).isNotEmpty() }
+        assertTrue("its activity is when it arrived", phone.engine.lastActivity(pc.pubkey) >= before)
+        // Something arriving counts as now.
+        val other = SoftKeys().publickey
+        assertEquals(0L, phone.engine.lastActivity(other))
     }
 
     /** Lo que deja de recibir partes no se queda «recibiendo» para siempre: pasado el plazo sin avanzar, se quita. */

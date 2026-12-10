@@ -58,6 +58,8 @@ class MessengerEngine(
     private val arrivingStallMs: Long = com.dotrino.sdk.MessageParts.IDLE_MS,
     /** «Looking for messages…» lasts until this long passes with nothing arriving (the PWA's QUIET_MS). */
     private val quietMs: Long = QUIET_MS,
+    /** Lo «procesando» que no termina de aparecer en este plazo se quita (y se dice en el log). */
+    private val processingMs: Long = PROCESSING_MS,
 ) {
     companion object {
         const val PROTOCOL = 2
@@ -65,6 +67,7 @@ class MessengerEngine(
         /** Cuántos mensajes en partes ya terminados se recuerdan, para que un aviso tardío no los reviva. */
         const val ARRIVING_DONE_MAX = 256
         const val QUIET_MS = 2_000L
+        const val PROCESSING_MS = 60_000L
 
         /**
          * THE DOTRINO ACCOUNT: a fixed contact of every messenger, like the PWA's
@@ -106,6 +109,8 @@ class MessengerEngine(
 
     var onChange: () -> Unit = {}
     var onNotice: (Notice) -> Unit = {}
+    /** How many new messages and requests have arrived since this engine started: the ring waits for it to move. */
+    @Volatile var received: Int = 0; private set
     var onWarn: (String, Throwable?) -> Unit = { _, _ -> }
 
     private fun changed() = runCatching { onChange() }
@@ -114,7 +119,7 @@ class MessengerEngine(
         // What the messenger does when the friends say something.
         friends.onChange = { changed() }
         friends.onWarn = { w, t -> onWarn(w, t) }
-        friends.onRequest = { r -> onNotice(Notice("request", "request-${r.pubkey}", r.pubkey, r.nickname.ifEmpty { r.pubkey.take(8) }, "", r.vouched)) }
+        friends.onRequest = { r -> received++; onNotice(Notice("request", "request-${r.pubkey}", r.pubkey, r.nickname.ifEmpty { r.pubkey.take(8) }, "", r.vouched)) }
         friends.onFriend = { scope.launch { flushOutbox() } }
         friends.isVouched = { pk -> isVouched(pk) }
         // A contact kept by a device key moved to its account: its thread goes with it.
@@ -130,8 +135,14 @@ class MessengerEngine(
         }
     }
 
-    /** A file on its way in parts, per chat: what it is and how far it got («receiving… N %»). */
-    data class Arriving(val id: String, val got: Int, val of: Int)
+    /**
+     * A file on its way in parts, per chat: what it is and how far it got («receiving… N %»).
+     * [processing]: every part is here and the message is being opened and kept — which takes
+     * seconds for a video. The bubble stays until the message shows in the chat (dueño,
+     * 2026-12-10: «después de finalizar con la carga la carga desaparece y demora varios segundos
+     * en aparecer el mensaje, es inquietante»).
+     */
+    data class Arriving(val id: String, val got: Int, val of: Int, val processing: Boolean = false, val since: Long = System.currentTimeMillis())
 
     /** What is arriving in parts, by chat (the contact's account, or my device). */
     @Volatile var arriving: Map<String, Arriving> = emptyMap()
@@ -153,20 +164,60 @@ class MessengerEngine(
         // parte vieja puede terminar después del de «entero»: lo terminado se recuerda y no vuelve,
         // y el aviso no retrocede. Todo bajo un candado: leer y escribir `arriving` va junto.
         synchronized(arrivingDone) {
-            if (a.done || a.failed) {
+            if (a.failed) {
                 arrivingDone[a.id] = true
                 arrivingThread.remove(a.id)
                 if (arriving[key]?.id != a.id) return
                 arriving = arriving - key
+            } else if (a.done) {
+                if (arrivingDone.put(a.id, true) == true) return
+                arrivingThread.remove(a.id)
+                arriving = arriving + (key to Arriving(a.id, a.of, a.of, processing = true, since = arriving[key]?.since ?: now()))
             } else {
                 if (arrivingDone.containsKey(a.id)) return
                 val cur = arriving[key]
                 if (cur?.id == a.id && cur.got >= a.got) return
-                arriving = arriving + (key to Arriving(a.id, a.got, a.of))
+                arriving = arriving + (key to Arriving(a.id, a.got, a.of, since = cur?.since ?: now()))
             }
         }
         changed()
-        if (!a.done && !a.failed) forgetIfStalled(key, a.id, a.got)
+        if (a.done) forgetIfNeverShows(key, a.id)
+        else if (!a.failed) forgetIfStalled(key, a.id, a.got)
+    }
+
+    /** The message that was «processing» in [pk]'s chat is there now: the bubble goes. */
+    private fun landed(pk: String) {
+        val gone = synchronized(arrivingDone) {
+            if (arriving[pk]?.processing != true) return@synchronized false
+            arriving = arriving - pk
+            true
+        }
+        if (gone) changed()
+    }
+
+    /** «Processing» that never becomes a message (a file that did not open, a stranger's) does not stay forever. */
+    private fun forgetIfNeverShows(key: String, id: String) {
+        scope.launch {
+            delay(processingMs)
+            val gone = synchronized(arrivingDone) {
+                val cur = arriving[key]
+                if (cur?.id != id || !cur.processing) return@synchronized false
+                arriving = arriving - key
+                true
+            }
+            if (gone) { onWarn("a whole message never showed in its chat", null); changed() }
+        }
+    }
+
+    /**
+     * WHEN THE CHAT LAST MOVED, for the order of the list (dueño, 2026-12-10: «los chats se ordenan
+     * de acuerdo a la recepción de mensajes»): when a message ARRIVED here (`rx`), not the time
+     * its sender wrote it — something that waited in the queue overnight goes to the top. Something
+     * arriving right now counts as now.
+     */
+    fun lastActivity(pubkey: String): Long {
+        val inThread = threads.list(pubkey).maxOfOrNull { long(it, "rx") ?: long(it, "ts") ?: 0 } ?: 0
+        return maxOf(inThread, arriving[pubkey]?.since ?: 0)
     }
 
     /** Los mensajes en partes que ya terminaron (llegaron o fallaron): los últimos [ARRIVING_DONE_MAX]. */
@@ -467,14 +518,16 @@ class MessengerEngine(
         if (peers.get(pk)?.let { (it["isContact"] as? JsonPrimitive)?.content == "true" } != true) return
         val mid = str(m.payload, "mid") ?: return
         val file = m.payload["file"] as? JsonObject
-        if (threads.list(pk).any { str(it, "id") == mid }) { if (file != null) keepLateFile(pk, mid, file); return }
+        if (threads.list(pk).any { str(it, "id") == mid }) { if (file != null) { keepLateFile(pk, mid, file); landed(pk) }; return }
         val clean = sanitizeMessage(str(m.payload, "text") ?: if (file != null) "" else return)
         val media = keepFile(mid, file)
         if (clean.isEmpty() && media == null) return
         threads.put(pk, buildJsonObject {
             put("id", mid); put("dir", "out"); put("text", clean); put("ts", long(m.payload, "ts") ?: now())
             media?.let { put("media", it) }
+            put("rx", now())
         })
+        if (file != null) landed(pk)
         changed()
     }
 
@@ -498,10 +551,13 @@ class MessengerEngine(
                 re?.let { put("re", it) }
                 from?.let { put("from", it) }
                 if (active == pk) put("_read", true)
+                put("rx", now())
             })
+            if (file != null) landed(pk)
+            received++
             changed()
             if (active != pk) onNotice(Notice("message", mid, pk, nickname, clean.ifEmpty { str(media, "name") ?: "" }))
-        } else if (file != null) keepLateFile(pk, mid, file)
+        } else if (file != null) { keepLateFile(pk, mid, file); landed(pk) }
         m.fromToken?.let { markOnline(pk, it) }
         runCatching { sendToContact(pk, buildJsonObject { put("type", "DM_ACK"); put("id", mid) }, quiet = true) }.onFailure { onWarn("ack", it) }
     }
