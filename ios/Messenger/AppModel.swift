@@ -114,6 +114,10 @@ final class AppModel: ObservableObject {
             // THE PROFILE'S TRANSPORT (dotrino-native 0.61.0): its TURN for the direct road, and its
             // mailbox for what passes 768 KB with no direct channel (the proxy no longer carries it).
             s.useProfileTransport()
+            // THE SIGNALS OVER THE LOCAL NETWORK (dotrino-native 0.66.0): with another device of the
+            // acta on this network, WebRTC is negotiated by UDP and not through the proxy. Until Apple
+            // grants the multicast entitlement nothing leaves the phone and everything goes by the proxy.
+            s.useLanSignals()
             let peers = PeerBook(storage: PeerBook.PhoneStorage(profile: p), profile: p)
             let account = (p.pid ?? "default").lowercased().replacingOccurrences(of: "[^a-z0-9-]", with: "-", options: .regularExpression)
             let store = try DotrinoStore(app: "messenger-" + account)

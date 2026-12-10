@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Leer el QR de otra persona (QrScanView): se pide al abrir el escáner, no al instalar. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- Avisar de un mensaje o de una solicitud nueva. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
