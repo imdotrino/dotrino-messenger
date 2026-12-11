@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { getWebSocketProxyClient, identitySealing } from '@dotrino/proxy-client'
+import { getWebSocketProxyClient, identitySealing, memoryCdnStore } from '@dotrino/proxy-client'
 import { getIdentity } from '../services/identity'
 import { key as accountKey } from '../services/account'
 import { sanitizeNickname } from '../utils/sanitize'
@@ -10,6 +10,8 @@ export const useConnectionStore = defineStore('connection', () => {
   // Esta app es `messenger`: en el teléfono la llave es de todas las apps de Dotrino, y el
   // proxio necesita saber a cuál despertar y a cuál darle su cola (websocket-proxy ≥ 1.4.0).
   const wsProxyClient = getWebSocketProxyClient({ app: 'messenger' })
+  // El CDN de la cuenta en esta pestaña: en memoria y con tope (32 MB), porque vive en el navegador.
+  const cdnStore = memoryCdnStore({ maxBytes: 32 * 1024 * 1024 })
 
   /** @type {import('vue').Ref<string|null>} */
   const token = ref(null)
@@ -134,7 +136,10 @@ export const useConnectionStore = defineStore('connection', () => {
         // EL CDN DE LA CUENTA (proxy-client docs/cdn-de-la-cuenta.md): al identificarse, el pilar
         // pregunta a mis otros aparatos (la terminal, la bóveda) qué guardan para mí y baja lo
         // que no me llegó. Los aparatos son los del acta, como en «Tus aparatos».
-        accountMembers: () => getFriends().ownDevices()
+        accountMembers: () => getFriends().ownDevices(),
+        // Y este messenger GUARDA, mientras está abierto, lo que recibe también para mis otros
+        // aparatos (y lo que les manda): dos messenger abiertos son CDN el uno del otro.
+        cdnStore
       })
       if (!handlersSetup) { setupHandlers(); handlersSetup = true }
       const assigned = await wsProxyClient.connect()
