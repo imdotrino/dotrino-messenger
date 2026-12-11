@@ -142,9 +142,10 @@ final class AppModel: ObservableObject {
             // YOUR NAME IS THE PROFILE'S: without a nickname of its own yet, it takes the profile's name.
             if await !e.hasNickname, let n = p.name { await e.setNickname(n) }
             await e.start()
-            // THE ACCOUNT'S CDN (dotrino-native 0.69.0): on connecting, ask my other devices (the
-            // terminal, the vault) what they keep for me — what never arrived comes now.
-            s.accountMembers = { [e] in await e.ownDevices().map(\.pub) }
+            // THE ACCOUNT'S CDN (dotrino-native 0.70.0): on connecting, ask my other devices (the
+            // terminal, the vault, another messenger open) what they keep for me — what never arrived
+            // comes now; and keep, while this app lives, what arrives also for them.
+            s.accountMembers = { [e] in await e.ownDevices().map { LanSignals.Member(pub: $0.pub, encPub: $0.encPub) } }
             s.start()
             engine = e; session = s; profile = p; booted = true; profileKey = p.profileId
             sceneActive(true)
