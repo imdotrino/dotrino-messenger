@@ -15,9 +15,20 @@ final class EngineTests: XCTestCase {
         func agree(_ peer: P256.KeyAgreement.PublicKey) throws -> Data { try e.sharedSecretFromKeyAgreement(with: peer).withUnsafeBytes { Data($0) } }
     }
 
+    /// The in-memory proxy. Its engines run on several tasks at once, so every read and write goes
+    /// through a lock: without it two of them pairing at the same time crashed the test run
+    /// (`requestPairingCode` writing `codes` while another read it).
     final class Net: @unchecked Sendable {
-        var phones: [String: Phone] = [:]
-        var codes: [String: String] = [:]
+        private let lock = NSLock()
+        private var _phones: [String: Phone] = [:]
+        private var _codes: [String: String] = [:]
+        var phones: [String: Phone] {
+            get { lock.withLock { _phones } }
+            set { lock.withLock { _phones = newValue } }
+        }
+        func addCode(_ c: String, _ token: String) { lock.withLock { _codes[c] = token } }
+        func takeCode(_ c: String) -> String? { lock.withLock { _codes.removeValue(forKey: c) } }
+        func add(_ p: Phone) { lock.withLock { _phones[p.token] = p } }
     }
 
     final class Phone: Transport, @unchecked Sendable {
@@ -26,15 +37,17 @@ final class EngineTests: XCTestCase {
         lazy var sealing = IdentitySealing(profile: profile, app: "messenger")
         var listeners: [UUID: (SealedSession.Message) -> Void] = [:]
         /// Every payload type that reached this device, whoever it was for.
-        var got: [String] = []
+        private let gotLock = NSLock()
+        private var _got: [String] = []
+        var got: [String] { gotLock.withLock { _got } }
         init(_ net: Net, _ name: String, keys: SoftKeys = SoftKeys(), acta: JSON? = nil) {
-            self.net = net; self.name = name; token = "T-\(name)"; profile = Profile.of(keys, acta: acta); net.phones[token] = self
+            self.net = net; self.name = name; token = "T-\(name)"; profile = Profile.of(keys, acta: acta); net.add(self)
         }
 
         func deliver(to: Phone, _ payload: JSON, _ keys: [String]) throws {
             let env = try sealing.seal(payload, to: keys.isEmpty ? [to.profile.encPub] : keys)
             guard let o = try? to.sealing.open(env) else { return }
-            to.got.append(o.payload["type"]?.string ?? "?")
+            to.gotLock.withLock { to._got.append(o.payload["type"]?.string ?? "?") }
             let m = SealedSession.Message(fromToken: token, fromPubkey: profile.publickey, payload: o.payload, senderEncPub: o.senderEncPub, queued: false, queuedAt: nil)
             to.listeners.values.forEach { $0(m) }
         }
@@ -46,11 +59,11 @@ final class EngineTests: XCTestCase {
         func whoIs(_ token: String) async throws -> String? { net.phones[token]?.profile.publickey }
         func requestPairingCode() async throws -> ProxyConnection.PairingCode {
             let c = "C" + String(name.uppercased().prefix(5)).padding(toLength: 5, withPad: "X", startingAt: 0)
-            net.codes[c] = token
+            net.addCode(c, token)
             return .init(code: c, expiresAt: nowMs() + 60_000)
         }
         func redeemPairingCode(_ code: String) async throws -> String {
-            guard let t = net.codes.removeValue(forKey: code) else { throw ProxyError("bad code", code: "pair-invalid") }
+            guard let t = net.takeCode(code) else { throw ProxyError("bad code", code: "pair-invalid") }
             return t
         }
         var isOnline: Bool { true }
