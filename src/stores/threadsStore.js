@@ -13,6 +13,7 @@ import { key as accountKey } from '../services/account'
 import { checkPeer } from '../services/compat'
 import { readFile, validIncomingFile, toBase64 } from '../utils/file'
 import { asError } from '../utils/errors'
+import { chatKey, splitKey, readChat } from '../utils/chat'
 
 /** @typedef {import('../types').ThreadEntry} ThreadEntry */
 /** @typedef {import('../types').Threads} Threads */
@@ -129,6 +130,8 @@ function mergeThreads (local, remote) {
  *                                            (a console of my PC, dotrino-terminal). `file` is
  *                                            { name, mime, data (base64), w, h }, sent as is;
  *                                            `text` is its caption
+ *                                            `chat` ({ id, title }): the person who writes through one of MY
+ *                                            devices (the WhatsApp agent); it gets its own thread
  *   DM_ACK          { id }
  *   RATING_QUERY    { queryId, subject }
  *   RATING_REPLY    { queryId, subject, mine, endorsements }
@@ -183,10 +186,22 @@ export const useThreadsStore = defineStore('threads', () => {
     catch (e) { console.warn('[messenger] could not read my devices:', asError(e).code || '', asError(e).message) }
   }
   /** @param {string|null|undefined} pubkey */
-  const ownOf = (pubkey) => (pubkey && ownDevices.value.find(d => d.pub === pubkey)) || null
+  const ownOf = (pubkey) => (pubkey && ownDevices.value.find(d => d.pub === splitKey(pubkey).pub)) || null
+  /**
+   * El chat al que va lo que se escribe en el hilo `key`, para el cable; nada si es un hilo corriente.
+   * @param {string} key @returns {{ chat?: { id: string, title: string } }}
+   */
+  const chatOf = (key) => {
+    const { chatId } = splitKey(key)
+    return chatId ? { chat: { id: chatId, title: chatTitle(key) } } : {}
+  }
+  /** El título de un chat: el del último mensaje que lo trajo. @param {string} key */
+  const chatTitle = (key) => (threads.value[key] || []).filter(e => e.chat).pop()?.chat || splitKey(key).chatId || ''
   /** El aparato como lo pinta la lista y la conversación: con su nombre del acta. */
   /** @param {import('@dotrino/profile/friends').OwnDevice} d @returns {Peer} */
   const ownAsPeer = (d) => ({ publickey: d.pub, nickname: d.label || d.pub.slice(0, 8), own: true })
+  /** Una persona que escribe por un aparato mío, con su propio hilo. @param {string} key @returns {Peer} */
+  const chatAsPeer = (key) => ({ publickey: key, nickname: chatTitle(key), own: true, chat: true })
 
   /**
    * El primer mensaje que estaba sin leer al abrir la conversación activa: ahí empieza el scroll
@@ -203,10 +218,14 @@ export const useThreadsStore = defineStore('threads', () => {
     const c = contacts.findByPubkey(activePubkey.value)
     if (c) return c
     const d = ownOf(activePubkey.value)
-    return d ? ownAsPeer(d) : null
+    if (!d) return null
+    return splitKey(activePubkey.value).chatId ? chatAsPeer(activePubkey.value) : ownAsPeer(d)
   })
   /** Mis aparatos con conversación, para la lista. */
   const ownThreads = computed(() => ownDevices.value.filter(d => (threads.value[d.pub] || []).length > 0).map(ownAsPeer))
+  /** Las personas que escriben por un aparato mío, para la lista. */
+  const chatThreads = computed(() => Object.keys(threads.value)
+    .filter(k => splitKey(k).chatId && threads.value[k].length > 0 && ownOf(k)).map(chatAsPeer))
 
   // Carga inicial: pide los hilos al store remoto y, si encontramos un
   // localStorage legacy del messenger viejo, lo migramos una vez.
@@ -340,7 +359,7 @@ export const useThreadsStore = defineStore('threads', () => {
    */
   const sendToContact = (pubkey, payload, opts) => ownOf(pubkey)
     // A un aparato mío: por pubkey, a su llave del acta (la cola lo guarda si está apagado).
-    ? friends.sendOwn(pubkey, payload, { quiet: !!opts?.quiet })
+    ? friends.sendOwn(splitKey(pubkey).pub, payload, { quiet: !!opts?.quiet })
     : friends.send(pubkey, payload, opts)
 
   /** What I send about myself: nickname, version and my profile card (@dotrino/profile/friends). */
@@ -378,9 +397,11 @@ export const useThreadsStore = defineStore('threads', () => {
    * @param {{ mid: string, text: string, ts: number, file?: ChatFile, re?: string }} msg
    */
   const copyToOwn = (pubkey, msg) => {
-    if (ownOf(pubkey)) return
+    const { pub, chatId } = splitKey(pubkey)
+    if (ownOf(pubkey) && !chatId) return
     for (const d of ownDevices.value) {
-      friends.sendOwn(d.pub, { type: 'DM_COPY', to: pubkey, ...msg }, { quiet: true })
+      if (d.pub === pub) continue // el aparato por el que escribe esa persona ya lo recibió
+      friends.sendOwn(d.pub, { type: 'DM_COPY', to: pub, ...msg, ...chatOf(pubkey) }, { quiet: true })
         .catch((e) => console.warn('[messenger] copy to my device failed:', d.label || d.pub.slice(0, 8), asError(e).code || '', asError(e).message))
     }
   }
@@ -472,7 +493,7 @@ export const useThreadsStore = defineStore('threads', () => {
   const routeOf = (pubkey) => ownOf(pubkey)
     // A mis aparatos se les escribe por llave: el pilar dice por dónde va (directo, TURN o el
     // proxio). Estaba fijo en 'proxy', y con eso el chat avisaba de un tope que no aplicaba.
-    ? connection.wsProxyClient.routeToPubkey(pubkey)
+    ? connection.wsProxyClient.routeToPubkey(splitKey(pubkey).pub)
     : friends.routeOf(pubkey)
 
   /**
@@ -496,7 +517,7 @@ export const useThreadsStore = defineStore('threads', () => {
       const e = (threads.value[item.pubkey] || []).find(x => x.id === item.entryId)
       if (!e || !e.pending) return
       try {
-        await sendToContact(item.pubkey, { type: 'DM', text: item.text, ts: item.ts, mid: item.entryId, ...(item.re ? { re: item.re } : {}) }, { queue: true })
+        await sendToContact(item.pubkey, { type: 'DM', text: item.text, ts: item.ts, mid: item.entryId, ...(item.re ? { re: item.re } : {}), ...chatOf(item.pubkey) }, { queue: true })
       } catch (err) {
         console.warn('[messenger] unacknowledged DM could not be queued, will retry:', asError(err).code || '', asError(err).message)
         if (!outbox.value.some(x => x.entryId === item.entryId)) outbox.value.push(item)
@@ -514,7 +535,7 @@ export const useThreadsStore = defineStore('threads', () => {
       // Si va en vivo (el contacto está conectado) hay que vigilar el acuse; si no, ya va a la
       // cola. Si no se sabe por dónde va, se vigila: reencolar de más lo descarta el otro lado.
       const live = !item.file && (await routeOf(item.pubkey).catch(() => 'unknown')) !== 'offline'
-      await sendToContact(item.pubkey, { type: 'DM', text: item.text, ts: item.ts, mid: item.entryId, ...(item.file ? { file: item.file } : {}), ...(item.re ? { re: item.re } : {}) })
+      await sendToContact(item.pubkey, { type: 'DM', text: item.text, ts: item.ts, mid: item.entryId, ...(item.file ? { file: item.file } : {}), ...(item.re ? { re: item.re } : {}), ...chatOf(item.pubkey) })
       // Un archivo también se da por entregado con el acuse: va en partes, y si la otra punta
       // se va a mitad, no llega entero aunque aquí todo saliera.
       if (item.file) await updateEntry(item.pubkey, item.entryId, { waits: null })
@@ -595,8 +616,12 @@ export const useThreadsStore = defineStore('threads', () => {
     // One of MY devices (the record says so, not the book): its own thread, no friendship.
     if (who.own) {
       if (!ownOf(who.own.pub)) ownDevices.value = [...ownDevices.value.filter(d => d.pub !== who.own?.pub), who.own]
-      const peer = ownAsPeer(who.own)
-      if (payload.type === 'DM') return handleDM(null, peer, payload, meta)
+      if (payload.type === 'DM') {
+        const chat = payload.chat === undefined ? null : readChat(payload.chat)
+        if (payload.chat !== undefined && !chat) { console.warn('[messenger] a chat that could not be read: message dropped'); return }
+        const peer = chat ? { publickey: chatKey(who.own.pub, chat.id), nickname: chat.title, own: true, chat: true } : ownAsPeer(who.own)
+        return handleDM(null, peer, payload, meta)
+      }
       if (payload.type === 'DM_ACK') return handleAck(payload)
       if (payload.type === 'DM_COPY') return handleCopy(payload)
       return
@@ -788,7 +813,7 @@ export const useThreadsStore = defineStore('threads', () => {
     // El mismo mensaje puede llegar dos veces (cola offline + en vivo): una vez basta.
     if (!(threads.value[pubkey] || []).some(e => e.id === mid)) {
       if (file) await saveFile(pubkey, mid, file)
-      append(pubkey, { id: mid, dir: 'in', rx: Date.now(), text: cleanText, ts, queued: !!meta.queued, queuedAt: meta.queuedAt || null, ...(file ? { file: { name: file.name, mime: file.mime, size: file.size, w: file.w, h: file.h } } : {}), ...(re ? { re } : {}), ...(from ? { from } : {}), ...(read ? { _read: true } : {}) })
+      append(pubkey, { id: mid, dir: 'in', rx: Date.now(), text: cleanText, ts, queued: !!meta.queued, queuedAt: meta.queuedAt || null, ...(file ? { file: { name: file.name, mime: file.mime, size: file.size, w: file.w, h: file.h } } : {}), ...(re ? { re } : {}), ...(from ? { from } : {}), ...(contact.chat ? { chat: contact.nickname } : {}), ...(read ? { _read: true } : {}) })
       if (file) landed(pubkey)
       notify('message', {
         id: mid,
@@ -812,7 +837,13 @@ export const useThreadsStore = defineStore('threads', () => {
    */
   const handleCopy = async (payload) => {
     const to = typeof payload.to === 'string' ? payload.to : ''
-    const contact = to ? contacts.findByPubkey(to) : null
+    // A una persona que escribe por un aparato mío: su hilo, si ese aparato es de mi acta.
+    const chat = payload.chat === undefined ? null : readChat(payload.chat)
+    if (payload.chat !== undefined && !chat) return
+    const contact = chat
+      ? (ownOf(to) ? { publickey: chatKey(to, chat.id) } : null)
+      : (to ? contacts.findByPubkey(to) : null)
+    const re = typeof payload.re === 'string' && payload.re && payload.re.length <= 64 ? payload.re : null
     if (!contact || typeof payload.text !== 'string' || typeof payload.mid !== 'string') return
     const file = payload.file === undefined ? null : validIncomingFile(payload.file)
     if (payload.file !== undefined && !file) {
@@ -822,7 +853,7 @@ export const useThreadsStore = defineStore('threads', () => {
     const pubkey = contact.publickey
     if ((threads.value[pubkey] || []).some(e => e.id === payload.mid)) { if (file) landed(pubkey); return }
     if (file) await saveFile(pubkey, payload.mid, file)
-    append(pubkey, { id: payload.mid, dir: 'out', rx: Date.now(), text: sanitizeMessage(payload.text), ts: Number(payload.ts) || Date.now(), ...(file ? { file: { name: file.name, mime: file.mime, size: file.size, w: file.w, h: file.h } } : {}) })
+    append(pubkey, { id: payload.mid, dir: 'out', rx: Date.now(), text: sanitizeMessage(payload.text), ts: Number(payload.ts) || Date.now(), ...(file ? { file: { name: file.name, mime: file.mime, size: file.size, w: file.w, h: file.h } } : {}), ...(re ? { re } : {}), ...(chat ? { chat: chat.title } : {}) })
     if (file) landed(pubkey)
   }
 
@@ -977,7 +1008,7 @@ export const useThreadsStore = defineStore('threads', () => {
 
   return {
     threads, activePubkey, activeThread, firstUnreadId, activeContact, outbox, lastIncomingDM, peerCompat,
-    ownDevices, ownThreads, ownOf, refreshOwnDevices,
+    ownDevices, ownThreads, chatThreads, ownOf, refreshOwnDevices,
     files, readingFiles, loadFiles, loadOlder, hasOlder, routeOf, forgetToken,
     setActive, sendDM, sendFile, flushOutbox, markThreadRead,
     handleIncoming, incoming, lastActivity, handleIncomingProgress, sendHelloTo, sendContactRequest,

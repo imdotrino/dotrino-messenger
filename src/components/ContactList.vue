@@ -34,19 +34,27 @@ const items = computed(() => {
 })
 
 // Mis otros aparatos con conversación (el acta dice cuáles): van aparte, sin calificación.
-const devices = computed(() => threads.ownThreads
-  .map(d => {
-    const thread = threads.threads[d.publickey] || []
-    const last = thread.length ? thread[thread.length - 1] : null
-    return {
-      ...d,
-      lastText: last ? (last.text || last.file?.name || '') : null,
-      lastTs: threads.lastActivity(d.publickey),
-      coming: threads.incoming[d.publickey] || null,
-      unread: thread.filter(e => e.dir === 'in' && !e._read).length
-    }
-  })
-  .sort((a, b) => b.lastTs - a.lastTs))
+/** Un hilo de un aparato mío como lo pinta la lista. @param {import('../types').Peer} d */
+const asRow = (d) => {
+  const thread = threads.threads[d.publickey] || []
+  const last = thread.length ? thread[thread.length - 1] : null
+  return {
+    ...d,
+    lastText: last ? (last.text || last.file?.name || '') : null,
+    lastTs: threads.lastActivity(d.publickey),
+    coming: threads.incoming[d.publickey] || null,
+    unread: thread.filter(e => e.dir === 'in' && !e._read).length
+  }
+}
+/** @type {(a: { lastTs: number }, b: { lastTs: number }) => number} */
+const newestFirst = (a, b) => b.lastTs - a.lastTs
+const devices = computed(() => threads.ownThreads.map(asRow).sort(newestFirst))
+// Las personas que escriben por un aparato mío (el agente de WhatsApp): un chat cada una, arriba.
+const chats = computed(() => threads.chatThreads.map(asRow).sort(newestFirst))
+const sections = computed(() => [
+  { id: 'chats', title: t.value.list.chats, testid: 'chat-item', icon: '👤', empty: t.value.list.noMessages, rows: chats.value },
+  { id: 'devices', title: t.value.list.ownDevices, testid: 'own-device-item', icon: '💻', empty: t.value.list.ownDevice, rows: devices.value }
+].filter(s => s.rows.length))
 
 /** Lo que está llegando, en la lista: «Recibiendo… N %» o «Abriendo un mensaje…». @param {{ got: number, of: number, processing?: boolean }} x */
 const comingText = (x) => x.processing ? t.value.list.processing : t.value.list.arriving.replace('{pct}', String(Math.floor(x.got * 100 / x.of)))
@@ -76,17 +84,17 @@ const fmtTime = (ts) => {
 
 <template>
   <div class="list">
-    <template v-if="devices.length">
-      <div class="section" data-testid="own-devices-title">{{ t.list.ownDevices }}</div>
+    <template v-for="s in sections" :key="s.id">
+      <div class="section" :data-testid="s.id === 'devices' ? 'own-devices-title' : 'chats-title'">{{ s.title }}</div>
       <div
-        v-for="d in devices"
+        v-for="d in s.rows"
         :key="d.publickey"
         class="item"
-        data-testid="own-device-item"
+        :data-testid="s.testid"
         :class="{ active: threads.activePubkey === d.publickey }"
         @click="emit('select', d.publickey)"
       >
-        <div class="avatar-wrap device" aria-hidden="true">💻</div>
+        <div class="avatar-wrap device" aria-hidden="true">{{ s.icon }}</div>
         <div class="body">
           <div class="row1">
             <span class="name">{{ d.nickname }}</span>
@@ -94,14 +102,14 @@ const fmtTime = (ts) => {
           </div>
           <div class="row2">
             <span v-if="d.coming" class="snippet coming" data-testid="contact-arriving"><span class="spin" aria-hidden="true"></span>{{ comingText(d.coming) }}</span>
-            <span v-else class="snippet">{{ d.lastText || t.list.ownDevice }}</span>
+            <span v-else class="snippet">{{ d.lastText || s.empty }}</span>
             <span v-if="d.unread > 0" class="unread">{{ d.unread }}</span>
           </div>
         </div>
       </div>
-      <div v-if="items.length" class="section">{{ t.list.contacts }}</div>
     </template>
-    <div v-if="items.length === 0 && !devices.length" class="empty">
+    <div v-if="items.length && sections.length" class="section">{{ t.list.contacts }}</div>
+    <div v-if="items.length === 0 && !sections.length" class="empty">
       {{ t.list.emptyBefore }}<br>{{ t.list.emptyPress }} <strong>+</strong> {{ t.list.emptyAfter }}
     </div>
     <div

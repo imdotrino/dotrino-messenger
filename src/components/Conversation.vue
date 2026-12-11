@@ -328,7 +328,7 @@ const grouped = computed(() => {
   <div class="conv" v-if="c">
     <header class="head">
       <button class="back" @click="emit('back')" :title="t.conv.back">←</button>
-      <div v-if="own" class="avatar-wrap device" data-testid="own-device-avatar" aria-hidden="true">💻</div>
+      <div v-if="own" class="avatar-wrap device" data-testid="own-device-avatar" aria-hidden="true">{{ c.chat ? '👤' : '💻' }}</div>
       <div v-else class="avatar-wrap" @click="rate" :title="t.conv.rate">
         <img class="avatar" :src="contacts.avatarFor(c.publickey, { size: 76 })" alt="" />
         <span v-if="online" class="online-dot"></span>
@@ -344,7 +344,7 @@ const grouped = computed(() => {
           >{{ stars(rating.value) }}</span>
         </div>
         <div class="sub">
-          <span v-if="own" class="status-text" data-testid="own-device-status">{{ t.conv.ownDevice }}</span>
+          <span v-if="own" class="status-text" data-testid="own-device-status">{{ c.chat ? t.conv.chat : t.conv.ownDevice }}</span>
           <span v-else :class="['status-text', online ? 'on' : 'off']">
             {{ online ? t.conv.online : t.conv.offline }}
           </span>

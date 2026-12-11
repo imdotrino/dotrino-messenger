@@ -39,6 +39,8 @@ export interface ThreadEntry {
   re?: string
   /** de dónde viene: el título de una consola de mi PC */
   from?: string
+  /** el título del chat, en los hilos de una persona que escribe por un aparato mío (utils/chat.js) */
+  chat?: string
 }
 
 /** Hilos por pubkey del contacto. */
@@ -71,6 +73,8 @@ export type Peer = import('@dotrino/profile/friends').Peer & {
   endorsements?: SignedRating[]
   /** un aparato de MI cuenta (el acta lo dice), no un amigo */
   own?: boolean
+  /** el chat de una persona que escribe por un aparato mío (el agente de WhatsApp) */
+  chat?: boolean
   firstSeen?: number
 }
 
@@ -84,12 +88,12 @@ export interface DerivedRating {
 // --- Lo que llega por el cable, SIN validar: cada manejador comprueba lo que usa. ---
 
 export interface HelloPayload { type: 'HELLO', nickname?: unknown, v?: unknown, card?: unknown }
-export interface DmPayload { type: 'DM', text?: unknown, ts?: unknown, mid?: unknown, file?: unknown, re?: unknown, ctx?: { title?: unknown } }
+export interface DmPayload { type: 'DM', text?: unknown, ts?: unknown, mid?: unknown, file?: unknown, re?: unknown, ctx?: { title?: unknown }, chat?: unknown }
 export interface DmAckPayload { type: 'DM_ACK', id?: unknown }
 export interface RatingQueryPayload { type: 'RATING_QUERY', queryId?: unknown, subject?: unknown }
 export interface RatingReplyPayload { type: 'RATING_REPLY', queryId?: unknown, subject?: unknown, mine?: SignedRating | null, endorsements?: unknown }
 /** Lo que mandé a un amigo desde otro aparato mío: entra en su chat como mío. */
-export interface DmCopyPayload { type: 'DM_COPY', to?: unknown, mid?: unknown, text?: unknown, ts?: unknown, file?: unknown }
+export interface DmCopyPayload { type: 'DM_COPY', to?: unknown, mid?: unknown, text?: unknown, ts?: unknown, file?: unknown, re?: unknown, chat?: unknown }
 export type WirePayload = HelloPayload | DmPayload | DmAckPayload | DmCopyPayload | RatingQueryPayload | RatingReplyPayload
 
 /** Lo que el pilar del transporte dice de un mensaje entrante. */
