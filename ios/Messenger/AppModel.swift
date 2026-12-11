@@ -142,6 +142,9 @@ final class AppModel: ObservableObject {
             // YOUR NAME IS THE PROFILE'S: without a nickname of its own yet, it takes the profile's name.
             if await !e.hasNickname, let n = p.name { await e.setNickname(n) }
             await e.start()
+            // THE ACCOUNT'S CDN (dotrino-native 0.69.0): on connecting, ask my other devices (the
+            // terminal, the vault) what they keep for me — what never arrived comes now.
+            s.accountMembers = { [e] in await e.ownDevices().map(\.pub) }
             s.start()
             engine = e; session = s; profile = p; booted = true; profileKey = p.profileId
             sceneActive(true)

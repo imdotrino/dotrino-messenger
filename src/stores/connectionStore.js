@@ -130,7 +130,11 @@ export const useConnectionStore = defineStore('connection', () => {
         url: wsUrl.value,
         requireSealed: true,
         myEncPub: await id.getEncryptionPubkey(),
-        sealing: identitySealing(id, { app: 'messenger' })
+        sealing: identitySealing(id, { app: 'messenger' }),
+        // EL CDN DE LA CUENTA (proxy-client docs/cdn-de-la-cuenta.md): al identificarse, el pilar
+        // pregunta a mis otros aparatos (la terminal, la bóveda) qué guardan para mí y baja lo
+        // que no me llegó. Los aparatos son los del acta, como en «Tus aparatos».
+        accountMembers: () => getFriends().ownDevices()
       })
       if (!handlersSetup) { setupHandlers(); handlersSetup = true }
       const assigned = await wsProxyClient.connect()

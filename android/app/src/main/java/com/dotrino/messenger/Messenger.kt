@@ -123,6 +123,9 @@ object Messenger {
         val notify = Notify(ctx)
         e.onNotice = { n -> notify.show(n) }
         e.start()
+        // THE ACCOUNT'S CDN (dotrino-native 0.69.0): on connecting, ask my other devices (the
+        // terminal, the vault) what they keep for me — what never arrived comes now.
+        s.accountMembers = { e.ownDevices().map { it.pub } }
         s.start()
         profile = p; session = s; engine = e
         return e
