@@ -65,6 +65,9 @@ targets:
       properties:
         keychain-access-groups: ["$(AppIdentifierPrefix)com.dotrino.shared"]
         com.apple.security.application-groups: [group.com.dotrino]
+        # Multicast (Apple granted it, 2026-12-11): without it the WebRTC signals over the local
+        # network (`useLanSignals`) never leave the phone and everything negotiates through the proxy.
+        com.apple.developer.networking.multicast: true
         # The ring (APNs). `development` here; the export to TestFlight/App Store rewrites it
         # to `production`, and DotrinoPush reads which one the build carries.
         aps-environment: development
