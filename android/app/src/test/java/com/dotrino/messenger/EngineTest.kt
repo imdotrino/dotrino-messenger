@@ -170,6 +170,28 @@ class EngineTest {
         until("and the phone's entry is no longer pending") { phone.engine.thread(pc.pubkey).last()["pending"]!!.jsonPrimitive.content == "false" }
     }
 
+    /** The WhatsApp agent: one device that speaks for many people, a thread for each (dueño, 2026-12-11). */
+    @Test fun eachPersonWhoWritesThroughADeviceOfMineHasAChat() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val tabletKeys = SoftKeys(); val agentKeys = SoftKeys()
+        val record = recordOf(phoneKeys to "Teléfono", tabletKeys to "Tablet", agentKeys to "whatsapp")
+        val phone = Person(net, "Tel", phoneKeys, record); val tablet = Person(net, "Tab", tabletKeys, record); val agent = Person(net, "WA", agentKeys, record)
+        fun chat(id: String, title: String) = kotlinx.serialization.json.buildJsonObject { put("id", id); put("title", title) }
+        for ((mid, c) in listOf("m1" to chat("wa:1", "Ana"), "m2" to chat("wa:2", "Luis"), "m3" to chat("with spaces", "X"))) for (to in listOf(phone, tablet))
+            agent.engine.friends.sendOwn(to.pubkey, kotlinx.serialization.json.buildJsonObject { put("type", "DM"); put("mid", mid); put("text", "hola"); put("ts", 5L); put("chat", c) })
+        val ana = agent.pubkey + "#wa:1"
+        until("both people are on both devices") { phone.engine.chats().size == 2 && tablet.engine.chats().size == 2 }
+        assertEquals(setOf("Ana", "Luis"), phone.engine.chats().map { it["nickname"]!!.jsonPrimitive.content }.toSet())
+        assertTrue("nothing in the device's own thread", phone.engine.thread(agent.pubkey).isEmpty())
+        assertEquals("Ana", phone.notices.first { it.id == "m1" }.fromNickname)
+        assertTrue(phone.engine.canWrite(ana))
+        phone.engine.sendDM(ana, "soy yo", re = "m1")
+        // The agent is another messenger here: it keeps what it gets under MY key and the same chat.
+        until("the agent gets it, with whose chat it is") { agent.engine.thread(phone.pubkey + "#wa:1").any { it["re"]?.jsonPrimitive?.content == "m1" } }
+        until("my tablet has it in ana's chat, as mine") { tablet.engine.thread(ana).any { it["text"]!!.jsonPrimitive.content == "soy yo" && it["dir"]!!.jsonPrimitive.content == "out" } }
+        assertEquals("the chat keeps its name", "Ana", tablet.engine.chatTitle(ana))
+        until("delivered") { phone.engine.thread(ana).last()["pending"]?.jsonPrimitive?.content == "false" }
+    }
+
     @Test fun aFileWhoseMessageCameFirstByTheBackupIsStillKept() = runBlocking {
         val net = Net(); val tabKeys = SoftKeys(); val pcKeys = SoftKeys()
         val record = recordOf(tabKeys to "Tablet", pcKeys to "PC de casa")

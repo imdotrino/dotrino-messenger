@@ -307,15 +307,21 @@ class MainActivity : Activity() {
             for (r in sent) box.add(requestRow(e, r, incoming = false), top = 10)
             col.add(box)
         }
+        // PEOPLE WHO WRITE THROUGH A DEVICE OF MINE (the WhatsApp agent): a chat each, on top.
+        val chats = e.chats().sortedByDescending { e.lastActivity(str(it, "publickey")) }
+        if (chats.isNotEmpty()) {
+            col.add(label(t("list.chats"), 18f, bold = true).apply { setPadding(px(4), 0, 0, 0); tag = "chats-title" }, top = if (reqs.isEmpty()) 4 else 20)
+            for (c in chats) col.add(contactRow(e, c, id = "chat-item"), top = 8)
+        }
         // MY OTHER DEVICES (the record's): a thread each, above the contacts, no request involved.
         val devices = e.ownDevices().sortedByDescending { e.lastActivity(it.pub) }
         if (devices.isNotEmpty()) {
-            col.add(label(t("list.ownDevices"), 18f, bold = true).apply { setPadding(px(4), 0, 0, 0); tag = "own-devices-title" }, top = if (reqs.isEmpty()) 4 else 20)
+            col.add(label(t("list.ownDevices"), 18f, bold = true).apply { setPadding(px(4), 0, 0, 0); tag = "own-devices-title" }, top = if (reqs.isEmpty() && chats.isEmpty()) 4 else 20)
             for (d in devices) col.add(contactRow(e, buildJsonObject { put("publickey", d.pub); put("nickname", d.label ?: d.pub.take(8)) }, own = true), top = 8)
         }
         // By when the chat last moved HERE (a message received, or arriving now), not by when it was written.
         val contacts = e.contacts().sortedByDescending { c -> e.lastActivity(str(c, "publickey")).takeIf { it > 0 } ?: long(c, "lastSeen") ?: 0 }
-        col.add(label(t("sidebar.title"), 18f, bold = true).apply { setPadding(px(4), 0, 0, 0) }, top = if (reqs.isEmpty() && devices.isEmpty()) 4 else 20)
+        col.add(label(t("sidebar.title"), 18f, bold = true).apply { setPadding(px(4), 0, 0, 0) }, top = if (reqs.isEmpty() && chats.isEmpty() && devices.isEmpty()) 4 else 20)
         if (contacts.isEmpty()) {
             col.add(label(t("list.emptyBefore") + " " + t("list.emptyPress") + " + " + t("list.emptyAfter"), 15f, col(R.color.m_muted)).apply { gravity = Gravity.CENTER; setPadding(px(16), px(32), px(16), px(16)) })
         }
@@ -355,13 +361,13 @@ class MainActivity : Activity() {
         setOnClickListener { run() }
     }
 
-    private fun contactRow(e: MessengerEngine, c: JsonObject, own: Boolean = false): View {
+    private fun contactRow(e: MessengerEngine, c: JsonObject, own: Boolean = false, id: String = if (own) "own-device-item" else "contact-item"): View {
         val pk = str(c, "publickey")
         val name = str(c, "nickname")?.ifEmpty { null } ?: pk.take(8)
         val last = e.thread(pk).lastOrNull()
         val unread = e.unread(pk)
         return LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; tag = if (own) "own-device-item" else "contact-item"
+            gravity = Gravity.CENTER_VERTICAL; tag = id
             background = rounded(col(R.color.m_card), px(16)); setPadding(px(12), px(12), px(12), px(12))
             addView(FrameLayout(this@MainActivity).apply {
                 addView(avatar(name, pk))

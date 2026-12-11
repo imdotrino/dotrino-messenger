@@ -285,7 +285,7 @@ actor MessengerEngine {
     func isBlocked(_ pk: String) async -> Bool { await friends.isBlocked(pk) }
     /// Whether there is any device to write to (Dotrino has none until it writes first).
     func canWrite(_ pk: String) async -> Bool {
-        if await friends.ownDevice(pk) != nil { return true }
+        if await ownDevice(pk) != nil { return true }
         return await !friends.recipientsOf(pk).isEmpty
     }
 
@@ -295,7 +295,28 @@ actor MessengerEngine {
     /// friend request: the record already says they are mine. A console of my PC writes here
     /// (`dotrino-terminal send`), and what I answer it reads with `dotrino-terminal inbox`.
     func ownDevices() async -> [Friends.OwnDevice] { await friends.ownDevices() }
-    func ownDevice(_ pk: String?) async -> Friends.OwnDevice? { await friends.ownDevice(pk) }
+    /// The device of a thread: of its own, or of the person who writes through it (`chats`).
+    func ownDevice(_ pk: String?) async -> Friends.OwnDevice? { await friends.ownDevice(pk.map { Chat.device(of: $0) }) }
+
+    /// ONE THREAD PER PERSON IN A DEVICE OF MINE (dueño, 2026-12-11: «mejor que se cree un chat»): the
+    /// WhatsApp agent is a device of the account that speaks for many people, and each message of its
+    /// says whose it is (`chat: { id, title }`). The thread's key is the same as in the PWA
+    /// (src/utils/chat.js): the history travels between them in the backup.
+    func chats() async -> [(key: String, title: String)] {
+        var out: [(key: String, title: String)] = []
+        for k in threads.threads() where Chat.id(of: k) != nil && !threads.list(k).isEmpty {
+            if await ownDevice(k) != nil { out.append((k, chatTitle(k))) }
+        }
+        return out
+    }
+
+    /// The title of a chat: the one of the last message that brought it.
+    func chatTitle(_ key: String) -> String { thread(key).last { $0["chat"]?.string != nil }?["chat"]?.string ?? Chat.id(of: key) ?? "" }
+
+    /// The `chat` that goes on the wire with what is written in the thread `key`; nil in an ordinary one.
+    private func chatOf(_ key: String) -> JSON? {
+        Chat.id(of: key).map { ["id": .string($0), "title": .string(chatTitle(key))] }
+    }
 
     /// The file kept for message `id` (nil if none arrived, or files are not kept). It keeps the
     /// extension of its `name`: the system player tells the format of a local file by it.
@@ -331,7 +352,7 @@ actor MessengerEngine {
 
     /// To a contact, to every device of their account; to one of my devices, to its record key.
     private func sendToContact(_ pubkey: String, _ payload: JSON, quiet: Bool = false) async throws {
-        if await friends.ownDevice(pubkey) != nil { try await friends.sendOwn(pubkey, payload, quiet: quiet); return }
+        if await ownDevice(pubkey) != nil { try await friends.sendOwn(Chat.device(of: pubkey), payload, quiet: quiet); return }
         try await friends.send(pubkey, payload, quiet: quiet)
     }
 
@@ -340,7 +361,7 @@ actor MessengerEngine {
     func sendDM(_ pubkey: String, _ text: String, re: String? = nil) async throws {
         let t = Self.sanitizeMessage(text)
         if t.isEmpty { return }
-        if await friends.ownDevice(pubkey) == nil {
+        if await ownDevice(pubkey) == nil {
             guard (try? peers.get(pubkey))?["isContact"]?.bool == true else { throw EngineError(description: "not a contact", code: "not-contact") }
             if await friends.recipientsOf(pubkey).isEmpty { throw EngineError(description: "no device of this account is known yet", code: "no-devices") }
         }
@@ -358,12 +379,15 @@ actor MessengerEngine {
     /// A COPY TO MY OTHER DEVICES of what I send a friend (dueño, 2026-12-05: «un mensaje mío no me
     /// llegó a mí mismo en otro dispositivo»): sealed to each device of the record, without ringing;
     /// live if it is connected, else in the 24 h queue. The other one puts it in the chat as mine
-    /// (`DM_COPY`). Not for my own devices: that conversation is already between them.
+    /// (`DM_COPY`). Not for my own devices: that conversation is already between them. What I write in a
+    /// person's chat (`chats`) does go to the others; the device that speaks for them already got it.
     private func copyToOwn(_ pubkey: String, _ msg: [String: JSON]) async {
-        if await friends.ownDevice(pubkey) != nil { return }
+        let chat = chatOf(pubkey), to = Chat.device(of: pubkey)
+        if chat == nil, await ownDevice(pubkey) != nil { return }
         var payload = msg
-        payload["type"] = "DM_COPY"; payload["to"] = .string(pubkey)
-        for d in await friends.ownDevices() {
+        payload["type"] = "DM_COPY"; payload["to"] = .string(to)
+        if let chat { payload["chat"] = chat }
+        for d in await friends.ownDevices() where d.pub != to {
             do { try await friends.sendOwn(d.pub, .object(payload), quiet: true) }
             catch { print("[messenger] copy to my device \(d.label ?? String(d.pub.prefix(8))) failed: \(error)") }
         }
@@ -374,6 +398,7 @@ actor MessengerEngine {
         do {
             var dm: [String: JSON] = ["type": "DM", "text": item["text"]!, "ts": item["ts"]!, "mid": .string(id)]
             if let re = item["re"]?.string { dm["re"] = .string(re) }
+            if let chat = chatOf(pk) { dm["chat"] = chat }
             try await sendToContact(pk, .object(dm))
             update(pk, id) { $0["pending"] = false }
             return true
@@ -416,9 +441,13 @@ actor MessengerEngine {
         // One of MY devices (the record says so): a thread of its own, no friendship involved.
         if let own = r.who.own {
             switch m.payload["type"]?.string {
-            case "DM": await onDM(m, own.pub, own.label ?? String(own.pub.prefix(8)))
+            case "DM":
+                if let chat = Chat.read(m.payload["chat"]) { await onDM(m, Chat.key(own.pub, chat.id), chat.title, chat: chat.title) }
+                else if m.payload["chat"] == nil { await onDM(m, own.pub, own.label ?? String(own.pub.prefix(8))) }
+                // Not into the device's thread: it would be read as if the device had said it.
+                else { print("[messenger] a chat that could not be read: message dropped") }
             case "DM_ACK": onAck(m)
-            case "DM_COPY": onCopy(m)
+            case "DM_COPY": await onCopy(m)
             default: break
             }
             return
@@ -498,9 +527,13 @@ actor MessengerEngine {
 
     /// What I sent a friend from another device of mine (`copyToOwn`): into their chat as mine and
     /// already delivered. Only for a contact of my book; a repeat (queue + live, or the backup) once.
-    private func onCopy(_ m: SealedSession.Message) {
-        guard let pk = m.payload["to"]?.string, (try? peers.get(pk))?["isContact"]?.bool == true,
-              let mid = m.payload["mid"]?.string else { return }
+    private func onCopy(_ m: SealedSession.Message) async {
+        guard let to = m.payload["to"]?.string, let mid = m.payload["mid"]?.string else { return }
+        let chat = Chat.read(m.payload["chat"])
+        if chat == nil && m.payload["chat"] != nil { return }
+        if chat != nil { guard await friends.ownDevice(to) != nil else { return } }
+        else { guard (try? peers.get(to))?["isContact"]?.bool == true else { return } }
+        let pk = chat.map { Chat.key(to, $0.id) } ?? to
         let file = m.payload["file"]
         if threads.list(pk).contains(where: { $0["id"]?.string == mid }) { if file?.object != nil { keepLateFile(pk, mid, file); landed(pk) }; return }
         guard let text = m.payload["text"]?.string ?? (file?.object != nil ? "" : nil) else { return }
@@ -509,12 +542,14 @@ actor MessengerEngine {
         if clean.isEmpty && media == nil { return }
         var e: [String: JSON] = ["id": .string(mid), "dir": "out", "text": .string(clean), "ts": .int(m.payload["ts"]?.int ?? nowMs()), "rx": .int(nowMs())]
         if let media { e["media"] = media }
+        if let re = m.payload["re"]?.string, re.count <= 64 { e["re"] = .string(re) }
+        if let chat { e["chat"] = .string(chat.title) }
         threads.put(pk, .object(e))
         if file?.object != nil { landed(pk) }
         onChange()
     }
 
-    private func onDM(_ m: SealedSession.Message, _ pk: String, _ nickname: String) async {
+    private func onDM(_ m: SealedSession.Message, _ pk: String, _ nickname: String, chat: String? = nil) async {
         let file = m.payload["file"]
         guard let text = m.payload["text"]?.string ?? (file?.object != nil ? "" : nil) else { return }
         let clean = Self.sanitizeMessage(text)
@@ -533,6 +568,7 @@ actor MessengerEngine {
             if let media { e["media"] = media }
             if let re { e["re"] = .string(re) }
             if let from { e["from"] = .string(from) }
+            if let chat { e["chat"] = .string(chat) }
             if active == pk { e["_read"] = true }
             threads.put(pk, .object(e))
             if file?.object != nil { landed(pk) }

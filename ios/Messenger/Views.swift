@@ -145,6 +145,14 @@ struct ContactsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     if !m.requests.isEmpty { requestsBox }
+                    // PEOPLE WHO WRITE THROUGH A DEVICE OF MINE (the WhatsApp agent): a chat each, on top.
+                    if !m.chats.isEmpty {
+                        Text(t("list.chats")).font(.title3.bold()).foregroundColor(Palette.text).padding(.top, 8)
+                            .accessibilityIdentifier("chats-title")
+                        ForEach(m.chats) { c in
+                            Button { Task { await m.openConversation(c.id) } } label: { row(c) }.accessibilityIdentifier("chat-item")
+                        }
+                    }
                     // MY OTHER DEVICES (the record's): a thread each, no request involved.
                     if !m.devices.isEmpty {
                         Text(t("list.ownDevices")).font(.title3.bold()).foregroundColor(Palette.text).padding(.top, 8)
@@ -255,7 +263,7 @@ struct ConversationView: View {
     private var visible: ArraySlice<AppModel.Message> { m.messages.suffix(shown) }
 
     var body: some View {
-        let c = m.contacts.first { $0.id == pk } ?? m.devices.first { $0.id == pk }
+        let c = m.contacts.first { $0.id == pk } ?? m.devices.first { $0.id == pk } ?? m.chats.first { $0.id == pk }
         let own = c?.own == true
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -264,7 +272,7 @@ struct ConversationView: View {
                 Avatar(name: c?.name ?? "?", key: pk, size: 38)
                 VStack(alignment: .leading) {
                     Text(c?.name ?? String(pk.prefix(8))).bold().foregroundColor(Palette.text)
-                    Text(own ? t("conv.ownDevice") : c?.online == true ? t("conv.online") : t("conv.offline")).font(.caption)
+                    Text(Chat.id(of: pk) != nil ? t("conv.chat") : own ? t("conv.ownDevice") : c?.online == true ? t("conv.online") : t("conv.offline")).font(.caption)
                         .foregroundColor(c?.online == true && !own ? Palette.online : Palette.muted)
                 }
                 Spacer()

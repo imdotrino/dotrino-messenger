@@ -43,6 +43,8 @@ final class AppModel: ObservableObject {
     @Published var contacts: [Contact] = []
     /// MY OTHER DEVICES (the record's): a thread each, above the contacts.
     @Published var devices: [Contact] = []
+    /// The people who write through a device of mine (the WhatsApp agent): a chat each.
+    @Published var chats: [Contact] = []
     @Published var requests: [MessengerEngine.Request] = []
     @Published var open: String?
     @Published var messages: [Message] = []
@@ -241,6 +243,13 @@ final class AppModel: ObservableObject {
                                 lastTs: await e.lastActivity(d.pub), unread: await e.unread(d.pub), own: true))
         }
         devices = mine.sorted { $0.lastTs > $1.lastTs }
+        var people: [Contact] = []
+        for c in await e.chats() {
+            let th = await e.thread(c.key)
+            people.append(Contact(id: c.key, name: c.title, online: false, last: Self.preview(th.last),
+                                  lastTs: await e.lastActivity(c.key), unread: await e.unread(c.key), own: true))
+        }
+        chats = people.sorted { $0.lastTs > $1.lastTs }
         if let pk = open {
             let thread = await e.thread(pk)
             let byId = Dictionary(thread.compactMap { m in m["id"]?.string.map { ($0, m) } }, uniquingKeysWith: { a, _ in a })

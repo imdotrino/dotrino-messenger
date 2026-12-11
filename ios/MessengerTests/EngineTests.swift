@@ -133,6 +133,32 @@ final class EngineTests: XCTestCase {
         await until("the PC gets the answer") { pc.phone.got.contains("DM") }
     }
 
+    /// The WhatsApp agent: one device that speaks for many people, a thread for each (dueño, 2026-12-11).
+    func testEachPersonWhoWritesThroughADeviceOfMineHasAChat() async throws {
+        let net = Net(), phoneKeys = SoftKeys(), tabletKeys = SoftKeys(), agentKeys = SoftKeys()
+        let record = recordOf((phoneKeys, "Teléfono"), (tabletKeys, "Tablet"), (agentKeys, "whatsapp"))
+        let phone = await Person(net, "Tel", keys: phoneKeys, acta: record), tablet = await Person(net, "Tab", keys: tabletKeys, acta: record)
+        let agent = await Person(net, "WA", keys: agentKeys, acta: record)
+        let sent: [(String, JSON)] = [("m1", ["id": "wa:1", "title": "Ana"]), ("m2", ["id": "wa:2", "title": "Luis"]), ("m3", ["id": "with spaces", "title": "X"])]
+        for (mid, chat) in sent { for to in [phone, tablet] {
+            try await agent.engine.friends.sendOwn(to.pubkey, ["type": "DM", "mid": .string(mid), "text": "hola", "ts": 5, "chat": chat])
+        } }
+        let ana = agent.pubkey + "#wa:1"
+        await until("both people are on both devices") { let a = await phone.engine.chats().count, b = await tablet.engine.chats().count; return a == 2 && b == 2 }
+        let names = await phone.engine.chats().map { $0.title }
+        XCTAssertEqual(Set(names), ["Ana", "Luis"])
+        let device = await phone.engine.thread(agent.pubkey)
+        XCTAssertTrue(device.isEmpty, "nothing in the device's own thread")
+        let can = await phone.engine.canWrite(ana)
+        XCTAssertTrue(can)
+        try await phone.engine.sendDM(ana, "soy yo", re: "m1")
+        // The agent is another messenger here: it keeps what it gets under MY key and the same chat.
+        await until("the agent gets it, with whose chat it is") { await agent.engine.thread(phone.pubkey + "#wa:1").contains { $0["re"]?.string == "m1" } }
+        await until("my tablet has it in ana's chat, as mine") { await tablet.engine.thread(ana).contains { $0["text"]?.string == "soy yo" && $0["dir"]?.string == "out" } }
+        let title = await tablet.engine.chatTitle(ana)
+        XCTAssertEqual(title, "Ana", "the chat keeps its name")
+    }
+
     /// Entero pero sin abrir: «Abriendo el mensaje…» hasta que aparece; y la lista va por cuándo llegó (dueño, 2026-12-10).
     func testWholeButNotYetShownSaysOpeningAndTheListGoesByArrival() async throws {
         let net = Net(), phoneKeys = SoftKeys(), pcKeys = SoftKeys()

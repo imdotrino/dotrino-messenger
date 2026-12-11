@@ -316,7 +316,7 @@ class MessengerEngine(
     suspend fun isBlocked(pubkey: String): Boolean = friends.isBlocked(pubkey)
 
     /** Whether there is any device to write to (Dotrino has none until it writes first). */
-    suspend fun canWrite(pubkey: String): Boolean = friends.ownDevice(pubkey) != null || friends.recipientsOf(pubkey).isNotEmpty()
+    suspend fun canWrite(pubkey: String): Boolean = ownDevice(pubkey) != null || friends.recipientsOf(pubkey).isNotEmpty()
 
     fun isOnline(pubkey: String) = friends.isOnline(pubkey)
 
@@ -344,7 +344,23 @@ class MessengerEngine(
      * (`dotrino-terminal send`), and what I answer it reads with `dotrino-terminal inbox`.
      */
     suspend fun ownDevices(): List<Friends.OwnDevice> = friends.ownDevices()
-    suspend fun ownDevice(pubkey: String?): Friends.OwnDevice? = friends.ownDevice(pubkey)
+    /** The device of a thread: of its own, or of the person who writes through it ([chats]). */
+    suspend fun ownDevice(pubkey: String?): Friends.OwnDevice? = friends.ownDevice(pubkey?.let { deviceOf(it) })
+
+    /**
+     * ONE THREAD PER PERSON IN A DEVICE OF MINE (dueño, 2026-12-11: «mejor que se cree un chat»): the
+     * WhatsApp agent is a device of the account that speaks for many people, and each message of its
+     * says whose it is (`chat: { id, title }`). The thread's key is `<device key>#<chat id>`, the same
+     * as in the PWA (src/utils/chat.js): the history travels between them in the backup.
+     */
+    suspend fun chats(): List<JsonObject> = threads.threads().filter { chatIdOf(it) != null && threads.list(it).isNotEmpty() && ownDevice(it) != null }
+        .map { buildJsonObject { put("publickey", it); put("nickname", chatTitle(it)) } }
+
+    /** The title of a chat: the one of the last message that brought it. */
+    fun chatTitle(key: String): String = thread(key).lastOrNull { str(it, "chat") != null }?.let { str(it, "chat") } ?: chatIdOf(key) ?: ""
+
+    /** The `chat` that goes on the wire with what is written in the thread [key]; null in an ordinary one. */
+    private fun chatOf(key: String): JsonObject? = chatIdOf(key)?.let { id -> buildJsonObject { put("id", id); put("title", chatTitle(key)) } }
 
     /** The file kept for message [id] (null if none arrived, or files are not kept). */
     fun mediaFile(id: String): java.io.File? = mediaDir?.let { java.io.File(it, safeName(id)) }?.takeIf { it.isFile }
@@ -355,7 +371,7 @@ class MessengerEngine(
 
     /** Seal to a contact, to every device of their account ([Friends.send]); to one of my devices, to its record key. */
     private suspend fun sendToContact(pubkey: String, payload: JsonObject, quiet: Boolean = false) =
-        if (friends.ownDevice(pubkey) != null) friends.sendOwn(pubkey, payload, quiet) else friends.send(pubkey, payload, quiet)
+        if (ownDevice(pubkey) != null) friends.sendOwn(deviceOf(pubkey), payload, quiet) else friends.send(pubkey, payload, quiet)
 
     /**
      * [re]: the message this one answers («Responder», dueño 2026-12-06). It travels as `re: <mid>`:
@@ -364,7 +380,7 @@ class MessengerEngine(
     suspend fun sendDM(pubkey: String, text: String, re: String? = null): Unit = withContext(engine) {
         val t = sanitizeMessage(text)
         if (t.isEmpty()) return@withContext
-        if (friends.ownDevice(pubkey) == null) {
+        if (ownDevice(pubkey) == null) {
             if (peers.get(pubkey)?.let { (it["isContact"] as? JsonPrimitive)?.content == "true" } != true) throw EngineError("not a contact", "not-contact")
             if (friends.recipientsOf(pubkey).isEmpty()) throw EngineError("no device of this account is known yet", "no-devices")
         }
@@ -379,12 +395,16 @@ class MessengerEngine(
      * A COPY TO MY OTHER DEVICES of what I send a friend (dueño, 2026-12-05: «un mensaje mío no me
      * llegó a mí mismo en otro dispositivo»): sealed to each device of the record, without ringing;
      * live if it is connected, else in the 24 h queue. The other one puts it in the chat as mine
-     * (`DM_COPY`). Not for my own devices: that conversation is already between them.
+     * (`DM_COPY`). Not for my own devices: that conversation is already between them. What I write in a
+     * person's chat ([chats]) does go to the others; the device that speaks for them already got it.
      */
     private suspend fun copyToOwn(pubkey: String, msg: JsonObject) {
-        if (friends.ownDevice(pubkey) != null) return
-        val payload = JsonObject(msg + mapOf("type" to JsonPrimitive("DM_COPY"), "to" to JsonPrimitive(pubkey)))
+        val chat = chatOf(pubkey)
+        if (chat == null && ownDevice(pubkey) != null) return
+        val to = deviceOf(pubkey)
+        val payload = JsonObject(msg + mapOf("type" to JsonPrimitive("DM_COPY"), "to" to JsonPrimitive(to)) + (chat?.let { mapOf("chat" to it) } ?: emptyMap()))
         for (d in runCatching { friends.ownDevices() }.getOrElse { onWarn("could not read my devices", it); emptyList() }) {
+            if (d.pub == to) continue
             runCatching { friends.sendOwn(d.pub, payload, true) }.onFailure { onWarn("copy to my device ${d.label ?: d.pub.take(8)}", it) }
         }
     }
@@ -392,7 +412,7 @@ class MessengerEngine(
     private suspend fun deliver(item: JsonObject): Boolean {
         val pubkey = str(item, "pubkey")!!; val id = str(item, "entryId")!!
         return try {
-            sendToContact(pubkey, buildJsonObject { put("type", "DM"); put("text", str(item, "text")!!); put("ts", long(item, "ts")!!); put("mid", id); str(item, "re")?.let { put("re", it) } })
+            sendToContact(pubkey, buildJsonObject { put("type", "DM"); put("text", str(item, "text")!!); put("ts", long(item, "ts")!!); put("mid", id); str(item, "re")?.let { put("re", it) }; chatOf(pubkey)?.let { put("chat", it) } })
             update(pubkey, id) { it + ("pending" to JsonPrimitive(false)) }
             true
         } catch (e: Exception) {
@@ -443,7 +463,16 @@ class MessengerEngine(
         // One of MY devices (the record says so): a thread of its own, no friendship involved.
         r.who.own?.let { own ->
             when (type) {
-                "DM" -> onDM(m, own.pub, own.label ?: own.pub.take(8))
+                "DM" -> {
+                    val raw = m.payload["chat"]
+                    val chat = readChat(raw)
+                    when {
+                        chat != null -> onDM(m, chatKey(own.pub, chat.id), chat.title, chat.title)
+                        raw == null -> onDM(m, own.pub, own.label ?: own.pub.take(8))
+                        // Not into the device's thread: it would be read as if the device had said it.
+                        else -> onWarn("a chat that could not be read: message dropped", null)
+                    }
+                }
                 "DM_ACK" -> onAck(m)
                 "DM_COPY" -> onCopy(m)
             }
@@ -514,8 +543,13 @@ class MessengerEngine(
      * already delivered. Only for a contact of my book; a repeat (queue + live, or the backup) once.
      */
     private suspend fun onCopy(m: SealedSession.Message) {
-        val pk = str(m.payload, "to") ?: return
-        if (peers.get(pk)?.let { (it["isContact"] as? JsonPrimitive)?.content == "true" } != true) return
+        val to = str(m.payload, "to") ?: return
+        val raw = m.payload["chat"]
+        val chat = readChat(raw)
+        if (raw != null && chat == null) return
+        if (chat != null) { if (friends.ownDevice(to) == null) return }
+        else if (peers.get(to)?.let { (it["isContact"] as? JsonPrimitive)?.content == "true" } != true) return
+        val pk = chat?.let { chatKey(to, it.id) } ?: to
         val mid = str(m.payload, "mid") ?: return
         val file = m.payload["file"] as? JsonObject
         if (threads.list(pk).any { str(it, "id") == mid }) { if (file != null) { keepLateFile(pk, mid, file); landed(pk) }; return }
@@ -525,13 +559,15 @@ class MessengerEngine(
         threads.put(pk, buildJsonObject {
             put("id", mid); put("dir", "out"); put("text", clean); put("ts", long(m.payload, "ts") ?: now())
             media?.let { put("media", it) }
+            str(m.payload, "re")?.takeIf { it.length <= 64 }?.let { put("re", it) }
+            chat?.let { put("chat", it.title) }
             put("rx", now())
         })
         if (file != null) landed(pk)
         changed()
     }
 
-    private suspend fun onDM(m: SealedSession.Message, pk: String, nickname: String) {
+    private suspend fun onDM(m: SealedSession.Message, pk: String, nickname: String, chat: String? = null) {
         val file = m.payload["file"] as? JsonObject
         val text = str(m.payload, "text") ?: if (file != null) "" else return
         val clean = sanitizeMessage(text)
@@ -550,6 +586,7 @@ class MessengerEngine(
                 media?.let { put("media", it) }
                 re?.let { put("re", it) }
                 from?.let { put("from", it) }
+                chat?.let { put("chat", it) }
                 if (active == pk) put("_read", true)
                 put("rx", now())
             })

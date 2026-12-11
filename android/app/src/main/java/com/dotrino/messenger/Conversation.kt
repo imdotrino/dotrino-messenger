@@ -7,6 +7,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.dotrino.messenger.engine.MessengerEngine
+import com.dotrino.messenger.engine.chatIdOf
 import kotlinx.serialization.json.JsonPrimitive
 
 /** One conversation: header (back, name, online, rate), the messages, and the composer. */
@@ -62,7 +63,8 @@ class Conversation(
         val contact = e.contacts().firstOrNull { str(it, "publickey") == pk }
         // One of MY devices (the record's): its name is the record's label, and there is nothing to rate.
         val own = e.ownDevice(pk)
-        val name = (own?.label ?: str(contact, "nickname")).ifEmpty { pk.take(8) }
+        val chat = chatIdOf(pk) != null
+        val name = (if (chat) e.chatTitle(pk) else own?.label ?: str(contact, "nickname")).ifEmpty { pk.take(8) }
         val online = e.isOnline(pk)
         // An account with no known device (Dotrino before it writes): nobody to send to. The
         // composer is there, off, with the reason.
@@ -77,7 +79,7 @@ class Conversation(
             addView(LinearLayout(a).apply {
                 orientation = LinearLayout.VERTICAL; setPadding(a.px(10), 0, 0, 0)
                 add(a.label(name, 16f, bold = true).apply { isSingleLine = true })
-                add(a.label(if (own != null) t("conv.ownDevice") else if (online) t("conv.online") else t("conv.offline"), 12f, a.col(if (online && own == null) R.color.m_online else R.color.m_muted)).apply { isSingleLine = true })
+                add(a.label(if (chat) t("conv.chat") else if (own != null) t("conv.ownDevice") else if (online) t("conv.online") else t("conv.offline"), 12f, a.col(if (online && own == null) R.color.m_online else R.color.m_muted)).apply { isSingleLine = true })
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             if (own == null) addView(a.label("★", 22f, a.col(R.color.m_gold)).apply { setPadding(a.px(10), a.px(4), a.px(6), a.px(4)); contentDescription = t("conv.rate"); tag = "rate"; setOnClickListener { onRate(pk) } })
         })
