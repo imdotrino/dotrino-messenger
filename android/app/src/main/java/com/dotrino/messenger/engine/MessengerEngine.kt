@@ -423,9 +423,9 @@ class MessengerEngine(
     }
 
     /** Say hello to a contact: presence (token, nickname, card). Queued quietly if offline. */
-    suspend fun sendHelloTo(pubkey: String) {
+    suspend fun sendHelloTo(pubkey: String): Unit = withContext(engine) {
         // An account with no known device (Dotrino before it writes) has nobody to greet.
-        if (friends.recipientsOf(pubkey).isEmpty()) return
+        if (friends.recipientsOf(pubkey).isEmpty()) return@withContext
         runCatching { sendToContact(pubkey, JsonObject(friends.me() + ("type" to JsonPrimitive("HELLO"))), quiet = true) }
             .onFailure { onWarn("hello", it) }
     }
