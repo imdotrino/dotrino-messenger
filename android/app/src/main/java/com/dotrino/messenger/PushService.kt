@@ -39,7 +39,11 @@ class PushService : FirebaseMessagingService() {
         private fun save(ctx: Context, t: String) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, t).apply()
     }
 
-    /** True when a message (or a request) arrived and announced itself; it waits for the queue to settle. */
+    /**
+     * True when a message (or a request) arrived and announced itself; false when the queue
+     * SETTLED and nothing of this app came (the ring was for something it does not show: a vault
+     * notice that named no app). It waits for the queue to settle; not settling is the caller's timeout.
+     */
     private suspend fun fetch(): Boolean {
         val e = Messenger.boot(this)
         val before = e.received
@@ -59,9 +63,13 @@ class PushService : FirebaseMessagingService() {
         // se ve ningún movimiento»). The ring wakes the app: it connects, opens the queue and the
         // message announces itself (who and what), so it is already in the chat when tapped. Only
         // if nothing arrived in time does the empty notice of before go out.
-        val got = try { kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(FETCH_MS) { fetch() } } == true }
-            catch (e: Exception) { android.util.Log.w("messenger", "ring: could not fetch the queue", e); false }
-        if (got) return
+        // null = the queue could not be read in time (or failed): only then the empty notice, so
+        // that something that may be waiting is not lost. Settled with nothing for this app = no
+        // notice at all (dueño, 2026-12-11: «recibí notificación… al abrir no hay nada»).
+        val got: Boolean? = try { kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(FETCH_MS) { fetch() } } }
+            catch (e: Exception) { android.util.Log.w("messenger", "ring: could not fetch the queue", e); null }
+        if (got == true) return
+        if (got == false) { android.util.Log.i("messenger", "ring: the queue settled with nothing for the messenger — no notice"); return }
         val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         Notify(this)   // makes sure the channel exists
