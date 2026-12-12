@@ -1,7 +1,7 @@
 {
   "name": "dotrino-messenger",
   "private": true,
-  "version": "0.20.0",
+  "version": "0.20.1",
   "type": "module",
   "dotrino": {
     "platforms": [
@@ -24,7 +24,7 @@
     "@dotrino/install": "0.3.3",
     "@dotrino/nav": "0.3.0",
     "@dotrino/notifications": "0.8.0",
-    "@dotrino/profile": "0.22.2",
+    "@dotrino/profile": "0.22.3",
     "@dotrino/proxy-client": "0.69.0",
     "@dotrino/qr": "0.3.1",
     "@dotrino/reputation": "0.12.0",

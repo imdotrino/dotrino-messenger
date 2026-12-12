@@ -145,6 +145,10 @@ object Messenger {
         // terminal, the vault, another messenger open) what they keep for me — what never arrived
         // comes now; and keep, while this app lives, what arrives also for them.
         s.accountMembers = { e.ownDevices().map { com.dotrino.sdk.LanSignals.Member(it.pub, it.encPub) } }
+        // A DEVICE PAIRED LATER is not in the record this phone holds: the vault says it (on
+        // connecting, and when someone unknown writes), and then my devices are asked again.
+        e.friends.catchUp = { s.recordFromVault { p0, c -> id.catchUp(p0, c) } }
+        s.onOnline { scope.launch { if (e.friends.refreshOwnActa()) { runCatching { s.cdnAsk() }.onFailure { android.util.Log.w("messenger", "cdn ask", it) }; e.onChange() } } }
         s.start()
         profile = p; session = s; engine = e
         return e

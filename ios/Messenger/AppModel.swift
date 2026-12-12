@@ -175,6 +175,16 @@ final class AppModel: ObservableObject {
             // terminal, the vault, another messenger open) what they keep for me — what never arrived
             // comes now; and keep, while this app lives, what arrives also for them.
             s.accountMembers = { [e] in await e.ownDevices().map { LanSignals.Member(pub: $0.pub, encPub: $0.encPub) } }
+            // A DEVICE PAIRED LATER is not in the record this phone holds: the vault says it (on
+            // connecting, and when someone unknown writes), and then my devices are asked again.
+            await e.friends.setCatchUp { [weak s] in try await s?.recordFromVault() }
+            _ = s.onOnline { [weak self, weak s] in
+                Task { @MainActor in
+                    guard await e.friends.refreshOwnRecord() else { return }
+                    do { try await s?.cdnAsk() } catch { print("messenger: cdn ask: \(error)") }
+                    self?.refreshSoon()
+                }
+            }
             s.start()
             engine = e; session = s; profile = p; booted = true; profileKey = p.profileId
             sceneActive(true)
