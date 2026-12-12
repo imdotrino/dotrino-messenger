@@ -20,6 +20,7 @@ import { getNotifications, notifSoundEnabled } from './services/notifications'
 import { getIdentity } from './services/identity'
 import { getReputation } from './services/reputation'
 import { isDisplayed, markDisplayed } from './services/displayedMessages'
+import { waitingAccount, openWaitingAccount } from './services/otherAccount'
 import { changed as accountChanged, accountId, forgetAccount } from './services/account'
 import { storeStatus, vaultSyncNow, getStore } from './services/store'
 import { useBackLayer } from '@dotrino/nav/vue'
@@ -400,6 +401,13 @@ const maybeStartTutorial = () => {
     <div v-if="accountNotice" class="account-note" role="status">
       <span>{{ t.account[accountNotice] }}</span>
       <button class="account-x" @click="closeAccountNotice" :aria-label="t.account.close">×</button>
+    </div>
+
+    <!-- Hay mensajes para OTRA cuenta de este navegador: se dice y se ofrece abrirla. -->
+    <div v-if="waitingAccount" class="account-note" role="status" data-testid="other-account-note">
+      <span>{{ t.account.waiting.replace('{name}', waitingAccount.name) }}</span>
+      <button class="btn" data-testid="open-other-account" @click="openWaitingAccount">{{ t.account.open }}</button>
+      <button class="account-x" @click="waitingAccount = null" :aria-label="t.account.close">×</button>
     </div>
 
     <!-- Qué hace la app mientras se pone al día (conectando, buscando mensajes). Al abrirla desde

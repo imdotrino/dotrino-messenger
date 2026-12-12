@@ -53,6 +53,8 @@ export const messages = {
       switched: 'Estás usando otra cuenta. Tus contactos y tus conversaciones son los de esta cuenta; los de la anterior siguen guardados y vuelven si cambias a ella.',
       removed: 'Este dispositivo ya no pertenece a esa cuenta, así que aquí se cerró. Empiezas con una cuenta nueva en este dispositivo.',
       unpaired: 'Soltaste la bóveda. Esta cuenta sigue funcionando en este dispositivo, pero ya no se respalda ni se comparte con tus otros aparatos.',
+      waiting: 'Tienes mensajes nuevos en tu cuenta «{name}».',
+      open: 'Cambiar a esa cuenta',
       close: 'Cerrar el aviso'
     },
 
@@ -235,6 +237,8 @@ export const messages = {
       switched: 'You are using a different account. These contacts and conversations belong to this account; the previous ones are still saved and come back if you switch to it.',
       removed: 'This device no longer belongs to that account, so it was closed here. You are starting with a new account on this device.',
       unpaired: 'You let go of the vault. This account still works on this device, but it is no longer backed up or shared with your other devices.',
+      waiting: 'You have new messages in your account “{name}”.',
+      open: 'Switch to that account',
       close: 'Dismiss'
     },
 

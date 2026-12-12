@@ -106,7 +106,20 @@ class MainActivity : Activity() {
         // The app already open also receives the QR link (launchMode singleTask).
         codeIn(intent)?.let { pendingCode = it; if (engine?.hasNickname == true) openAdd(it) }
         peerFrom(intent.data?.fragment)?.let { pendingPeer = it; if (engine?.hasNickname == true) openAdd(null, peer = it) }
+        if (otherAccount(intent)) return
         intent.getStringExtra(Notify.EXTRA_CONTACT)?.let { openConversation(it) }
+    }
+
+    /**
+     * The notice tapped is of another account than the one running: the messenger starts again with
+     * it (one account per process). Only the messenger: the phone's active account stays as it was.
+     */
+    private fun otherAccount(i: Intent): Boolean {
+        val account = i.getStringExtra(Notify.EXTRA_ACCOUNT) ?: return false
+        val running = Messenger.profile?.pid ?: return false
+        if (account == running) return false
+        com.dotrino.sdk.ui.DotrinoApps.restart(this, i.extras)
+        return true
     }
 
     private fun codeIn(i: Intent?): String? = i?.data?.fragment?.let { f -> Regex("add=([^&]+)").find(f)?.groupValues?.get(1)?.let(Friends::codeFromText) }
@@ -150,7 +163,15 @@ class MainActivity : Activity() {
         if (!IdentityRequired.check(this)) { showProblem(t("native.noIdentityApp")); return }
         scope.launch {
             try {
-                val e = Messenger.boot(this@MainActivity)
+                // A notice opens ITS account; from the icon, the phone's active one. The ring may have
+                // left this process running with another: then it starts again with the right one.
+                val wanted = intent.getStringExtra(Notify.EXTRA_ACCOUNT)
+                val running = Messenger.profile?.pid
+                if (running != null && running != (wanted ?: Messenger.accounts(this@MainActivity).firstOrNull { it.current }?.id)) {
+                    com.dotrino.sdk.ui.DotrinoApps.restart(this@MainActivity, intent.extras)
+                    return@launch
+                }
+                val e = Messenger.boot(this@MainActivity, wanted)
                 engine = e
                 e.active = if (resumed) open else null
                 e.onChange = { rerenderSoon() }

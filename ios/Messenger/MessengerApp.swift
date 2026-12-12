@@ -1,6 +1,7 @@
 import DotrinoNative
 import DotrinoNativeUI
 import SwiftUI
+import UserNotifications
 
 @main
 struct MessengerApp: App {
@@ -19,8 +20,24 @@ struct MessengerApp: App {
     var body: some Scene { WindowGroup { RootView() } }
 }
 
-/// Only for what SwiftUI has no hook for: the APNs token, which the ring needs.
-final class AppDelegate: NSObject, UIApplicationDelegate {
+/// Only for what SwiftUI has no hook for: the APNs token, which the ring needs, and what happens
+/// when a notice is tapped.
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ app: UIApplication, didFinishLaunchingWithOptions o: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+    /// TAPPED: the notice opens the account it is of, and its conversation (owner, 2026-12-11: «la
+    /// notificación debería abrir la cuenta que recibe los mensajes»).
+    func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async {
+        let info = r.notification.request.content.userInfo
+        await AppModel.tapped(account: info["account"] as? String, contact: info["contact"] as? String)
+    }
+    /// With the app on screen, only what is for ANOTHER account is shown: what is for this one is
+    /// already in the chat.
+    func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions {
+        await AppModel.isOtherAccount(n.request.content.userInfo["account"] as? String) ? [.banner, .list, .sound] : []
+    }
     func application(_ app: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
         let t = DotrinoPush.token(token)
         Task { @MainActor in AppModel.pushToken(t) }

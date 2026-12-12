@@ -10,6 +10,7 @@ import '@dotrino/install'
 import '@dotrino/tutorial'
 import { createBackNav } from '@dotrino/nav'
 import { resolveAccount } from './services/account'
+import { noteRingFor, takeAccountFromHash } from './services/otherAccount'
 
 // Navegación "volver" unificada del ecosistema (botón físico de Android / gesto
 // de iOS / atrás del navegador / chevron del header → cierra modal o conversación,
@@ -41,7 +42,9 @@ try {
 // construirse, y ese estado cuelga de la cuenta activa (services/account.js). Si se
 // montara primero, cada store abriría el cajón equivocado —el de la cuenta anterior—
 // y después ya no hay forma de deshacerlo sin recargar.
+const ringAccount = takeAccountFromHash()
 resolveAccount()
+  .then(() => { noteRingFor(ringAccount).catch((e) => console.warn('[cc-messenger] ring account:', e?.message || e)) })
   .catch((e) => { console.warn('[cc-messenger] could not resolve the active account:', e?.message || e) })
   .finally(() => {
     const app = createApp(App)
@@ -67,10 +70,15 @@ registerSW({
 // Si la app está abierta, re-identificamos para drenar la cola cifrada del proxy.
 if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', (ev) => {
-    if (ev.data && ev.data.type === 'cc-push-ring') {
-      import('./stores/connectionStore.js')
-        .then(m => m.useConnectionStore().identifyWithVault())
-        .catch(() => {})
-    }
+    const type = ev.data?.type
+    if (type !== 'cc-push-ring' && type !== 'cc-push-click') return
+    // ¿Es de esta cuenta? Si es de otra de este navegador, se dice; su cola no se baja desde aquí.
+    noteRingFor(type === 'cc-push-ring' ? ev.data.payload?.account : ev.data.account)
+      .then(async (other) => {
+        if (other || type !== 'cc-push-ring') return
+        const m = await import('./stores/connectionStore.js')
+        await m.useConnectionStore().identifyWithVault()
+      })
+      .catch((e) => console.warn('[cc-messenger] ring:', e?.message || e))
   })
 }

@@ -44,8 +44,8 @@ class PushService : FirebaseMessagingService() {
      * SETTLED and nothing of this app came (the ring was for something it does not show: a vault
      * notice that named no app). It waits for the queue to settle; not settling is the caller's timeout.
      */
-    private suspend fun fetch(): Boolean {
-        val e = Messenger.boot(this)
+    private suspend fun fetch(account: String?): Boolean {
+        val e = Messenger.boot(this, account)
         val before = e.received
         val start = System.currentTimeMillis()
         while (true) {
@@ -59,6 +59,19 @@ class PushService : FirebaseMessagingService() {
 
     override fun onMessageReceived(m: RemoteMessage) {
         I18n.load(this)
+        // WHICH ACCOUNT IT IS FOR (dueño, 2026-12-11: «la notificación debería abrir la cuenta que
+        // recibe los mensajes»): the local id this phone gave when it registered that account. No
+        // `account` = registered before that existed: the active one, as always.
+        val account = m.data["account"]
+        val target = if (account == null) null else {
+            val mine = try { kotlinx.coroutines.runBlocking { Messenger.accounts(this@PushService) } }
+                catch (e: Exception) { android.util.Log.w("messenger", "ring: could not read the accounts", e); emptyList() }
+            mine.firstOrNull { it.id == account } ?: run { android.util.Log.i("messenger", "ring: for an account this phone does not have — no notice"); return }
+        }
+        // Already running with ANOTHER account: its queue is not read from here (one account per
+        // process). The notice says whose it is, and tapping it opens that one.
+        val running = Messenger.profile?.pid
+        if (target != null && running != null && running != target.id) return emptyNotice(target)
         // BAJAR ANTES DE AVISAR (dueño, 2026-12-10: «leo una notificación y en el chat ni en la lista
         // se ve ningún movimiento»). The ring wakes the app: it connects, opens the queue and the
         // message announces itself (who and what), so it is already in the chat when tapped. Only
@@ -66,17 +79,25 @@ class PushService : FirebaseMessagingService() {
         // null = the queue could not be read in time (or failed): only then the empty notice, so
         // that something that may be waiting is not lost. Settled with nothing for this app = no
         // notice at all (dueño, 2026-12-11: «recibí notificación… al abrir no hay nada»).
-        val got: Boolean? = try { kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(FETCH_MS) { fetch() } } }
+        val got: Boolean? = try { kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(FETCH_MS) { fetch(target?.takeIf { !it.current }?.id) } } }
             catch (e: Exception) { android.util.Log.w("messenger", "ring: could not fetch the queue", e); null }
         if (got == true) return
         if (got == false) { android.util.Log.i("messenger", "ring: the queue settled with nothing for the messenger — no notice"); return }
-        val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        emptyNotice(target)
+    }
+
+    /** «You have new messages», without who or what: one per account, and tapping it opens that account. */
+    private fun emptyNotice(target: com.dotrino.sdk.PhoneProfiles.Entry?) {
+        val id = target?.id?.hashCode() ?: 7
+        val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        target?.let { intent.putExtra(Notify.EXTRA_ACCOUNT, it.id) }
+        val open = PendingIntent.getActivity(this, id, intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         Notify(this)   // makes sure the channel exists
         runCatching {
-            getSystemService(NotificationManager::class.java).notify(7, Notification.Builder(this, Notify.CHANNEL)
-                .setSmallIcon(R.drawable.messenger_brand)
-                .setContentTitle(t("native.pushTitle")).setContentText(t("native.pushBody"))
+            getSystemService(NotificationManager::class.java).notify(id, Notification.Builder(this, Notify.CHANNEL)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle(t("native.pushTitle")).setContentText(t("native.pushBody")).setSubText(target?.name)
                 .setAutoCancel(true).setContentIntent(open).build())
         }.onSuccess { com.dotrino.sdk.DotrinoRing.play(this) }
     }

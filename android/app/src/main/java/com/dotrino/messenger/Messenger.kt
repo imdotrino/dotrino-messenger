@@ -36,6 +36,11 @@ object Messenger {
     @Volatile var session: SealedSession? = null; private set
     @Volatile var profile: Profile? = null; private set
     /**
+     * The name of the account running here when it is NOT the phone's active one (opened by a notice
+     * of it): the notices say which account they are from. Null with the active one.
+     */
+    @Volatile var otherAccount: String? = null; private set
+    /**
      * THE BLUETOOTH of the transport (step 3, after direct WebRTC) and of «Nearby». It is on only
      * while the app is on screen and has the permission ([MainActivity] starts and stops it): on,
      * the phone tells whoever is near that a Dotrino device is there.
@@ -56,14 +61,26 @@ object Messenger {
     // what reached the one nobody listened to was lost.
     private val bootLock = kotlinx.coroutines.sync.Mutex()
 
-    /** Starts (once). Throws [BootError] with a code the screen turns into words. */
-    suspend fun boot(context: Context): MessengerEngine = bootLock.withLock { bootOnce(context) }
+    private fun identity(ctx: Context) = identity ?: PhoneIdentity(ctx.applicationContext).also { identity = it }
 
-    private suspend fun bootOnce(context: Context): MessengerEngine {
+    /** The accounts of this phone. */
+    suspend fun accounts(ctx: Context) = identity(ctx).profiles()
+
+    /**
+     * Starts (once). Throws [BootError] with a code the screen turns into words.
+     *
+     * [account]: which of the phone's accounts; null = the active one. It opens ONLY HERE (dueño,
+     * 2026-12-11: «ojo con la separación de perfiles por servicios»): the phone's active account, the
+     * one Terminal, Passwords and the rest use, is not touched. Once running, it stays with the one
+     * it started with: another one is another process ([DotrinoApps.restart]).
+     */
+    suspend fun boot(context: Context, account: String? = null): MessengerEngine = bootLock.withLock { bootOnce(context, account) }
+
+    private suspend fun bootOnce(context: Context, account: String?): MessengerEngine {
         engine?.let { return it }
         val ctx = context.applicationContext
-        val id = identity ?: PhoneIdentity(ctx).also { identity = it }
-        val p = try { id.profile() } catch (e: Profile.ProfileError) { throw BootError(e.message ?: e.code, e.code) }
+        val id = identity(ctx)
+        val p = try { id.profile(account) } catch (e: Profile.ProfileError) { throw BootError(e.message ?: e.code, e.code) }
         val s = SealedSession(PROXIES, p, "messenger")
         val bt = bluetooth ?: BluetoothDirect(ctx).also { bluetooth = it }
         s.useDirect(DirectLadder(WebRtcDirect(ctx).apply { onWarn = { w, e -> android.util.Log.w("messenger", "webrtc: $w", e) } }, bt))
@@ -106,6 +123,7 @@ object Messenger {
         }
         // A contact added, removed or renamed here goes to the vault right away, not at the next round.
         if (peersBackup != null) peers.onChange = { syncSoon(1_500) }
+        otherAccount = if (account == null) null else id.profiles().firstOrNull { it.id == account && !it.current }?.let { it.name ?: it.id }
         val e = MessengerEngine(
             SessionTransport(s), p, peers,
             MessengerThreads(store) { syncSoon(1_500) },

@@ -68,6 +68,24 @@ final class AppModel: ObservableObject {
         current?.session?.setPushToken(t)
     }
 
+    /// What a tapped notice asked to open, until there is an app to do it (it can be what launched it).
+    private static var pendingTap: (account: String?, contact: String?)?
+    static func tapped(account: String?, contact: String?) async {
+        pendingTap = (account, contact)
+        await current?.openTapped()
+    }
+    static func isOtherAccount(_ account: String?) -> Bool {
+        guard let account, let running = current?.profile?.pid else { return false }
+        return account != running
+    }
+    /// The account first (only in the messenger: the phone's active one stays as it was), then the chat.
+    private func openTapped() async {
+        guard let tap = Self.pendingTap else { return }
+        if Self.isOtherAccount(tap.account) { await reboot(account: tap.account); return }   // `boot` comes back here
+        Self.pendingTap = nil
+        if let c = tap.contact { await openConversation(c) }
+    }
+
     private(set) var engine: MessengerEngine?
     private var session: SealedSession?
     private(set) var profile: Profile?
@@ -105,12 +123,21 @@ final class AppModel: ObservableObject {
     /// reached the one nobody listened to was lost. Same fix as Android's `Messenger.boot`.
     private var booting = false
 
-    func boot() async {
+    /// `account`: which of the phone's accounts; nil = the active one (or the one a tapped notice is
+    /// of). It opens ONLY HERE (owner, 2026-12-11: «ojo con la separación de perfiles por servicios»):
+    /// the phone's active account, the one the other Dotrino apps use, is not touched.
+    func boot(account: String? = nil) async {
         if engine != nil || booting { return }
         booting = true
-        defer { booting = false }
+        await start(account: account ?? Self.pendingTap?.account)
+        booting = false
+        // Without an account to open it there is nothing to tap into: it is said on screen.
+        if engine != nil { await openTapped() } else { Self.pendingTap = nil }
+    }
+
+    private func start(account wanted: String?) async {
         do {
-            let p = try Profile.fromPhone()
+            let p = try Profile.fromPhone(pid: wanted)
             let s = SealedSession(urls: Self.proxies, profile: p, app: "messenger")
             s.useDirect(DirectLadder(webrtc: WebRTCDirect(), bluetooth: bluetooth))
             // THE PROFILE'S TRANSPORT (dotrino-native 0.61.0): its TURN for the direct road, and its
@@ -139,7 +166,7 @@ final class AppModel: ObservableObject {
                                     mediaDir: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                                         .appendingPathComponent("media/" + account, isDirectory: true))
             await e.setHandlers(onChange: { [weak self] in Task { @MainActor in self?.refreshSoon() } },
-                                onNotice: { n in Task { @MainActor in AppModel.notify(n) } })
+                                onNotice: { [pid = p.pid] n in Task { @MainActor in AppModel.notify(n, account: pid) } })
             _ = s.onStatus { [weak self] st in Task { @MainActor in self?.status = st.state } }
             // YOUR NAME IS THE PROFILE'S: without a nickname of its own yet, it takes the profile's name.
             if await !e.hasNickname, let n = p.name { await e.setNickname(n) }
@@ -151,7 +178,7 @@ final class AppModel: ObservableObject {
             s.start()
             engine = e; session = s; profile = p; booted = true; profileKey = p.profileId
             sceneActive(true)
-            topbarProfile = p.name == nil ? DotrinoTopbarProfile(name: await e.nickname, key: p.avatarSeed, avatar: p.avatar) : p.topbar
+            topbarProfile = p.name == nil ? DotrinoTopbarProfile(name: await e.nickname, key: p.avatarSeed, avatar: p.avatar, pid: p.pid) : p.topbar
             if backup != nil {
                 backupLoop = Task { [weak self] in while !Task.isCancelled { self?.syncSoon(0); try? await Task.sleep(nanoseconds: 300_000_000_000) } }
             }
@@ -167,7 +194,8 @@ final class AppModel: ObservableObject {
 
     /// ANOTHER PROFILE (switched, created, adopted, signed in from the bar's menu): everything
     /// starts again with it — changing profile is not reactive, as on the web.
-    func reboot() async {
+    /// `account`: one in particular, only here (a tapped notice); nil = the phone's active one.
+    func reboot(account: String? = nil) async {
         await engine?.stop()
         session?.close()
         backupTask?.cancel(); backupLoop?.cancel()
@@ -175,7 +203,7 @@ final class AppModel: ObservableObject {
         engine = nil; session = nil; profile = nil; backup = nil; peersBackup = nil; booted = false; noProfile = false
         contacts = []; requests = []; messages = []; open = nil; code = nil; problem = nil
         profileKey = nil; topbarProfile = nil; nickname = nil; hasNickname = false
-        await boot()
+        await boot(account: account)
     }
 
     /// On screen and allowed: Bluetooth on. In the background: off (and it stops saying it is there).
@@ -297,11 +325,13 @@ final class AppModel: ObservableObject {
     func askRatings(_ pk: String) async { await engine?.askRatingsAbout(pk) }
 
     /// The phone's notice for a message or a request (opened here: it arrived sealed to this phone).
-    static func notify(_ n: MessengerEngine.Notice) {
+    static func notify(_ n: MessengerEngine.Notice, account: String?) {
         let c = UNMutableNotificationContent()
         c.title = n.kind == "request" ? t("native.notifRequest", ["name": n.fromNickname]) : n.fromNickname
         c.body = n.kind == "request" ? t("requests.defaultMsg") : n.text
-        c.userInfo = ["contact": n.fromPubkey]
+        var info: [String: String] = n.kind == "request" ? [:] : ["contact": n.fromPubkey]
+        info["account"] = account
+        c.userInfo = info
         // Los avisos de un mismo contacto van juntos en el centro de notificaciones.
         c.threadIdentifier = n.fromPubkey
         // EL TRINO. Con la app a la vista iOS no enseña este aviso ni lo hace sonar: lo toca la
