@@ -226,6 +226,9 @@ export const useThreadsStore = defineStore('threads', () => {
   /** Las personas que escriben por un aparato mío, para la lista. */
   const chatThreads = computed(() => Object.keys(threads.value)
     .filter(k => splitKey(k).chatId && threads.value[k].length > 0 && ownOf(k)).map(chatAsPeer))
+  /** Lo que queda sin leer en los chats de la lista: para el círculo de esta cuenta en la barra. */
+  const unreadTotal = computed(() => [...contacts.contacts, ...ownThreads.value, ...chatThreads.value]
+    .reduce((n, p) => n + (threads.value[p.publickey] || []).filter(e => e.dir === 'in' && !e._read).length, 0))
 
   // Carga inicial: pide los hilos al store remoto y, si encontramos un
   // localStorage legacy del messenger viejo, lo migramos una vez.
@@ -1007,7 +1010,7 @@ export const useThreadsStore = defineStore('threads', () => {
   if (activePubkey.value) markThreadRead(activePubkey.value).catch(() => {})
 
   return {
-    threads, activePubkey, activeThread, firstUnreadId, activeContact, outbox, lastIncomingDM, peerCompat,
+    threads, unreadTotal, activePubkey, activeThread, firstUnreadId, activeContact, outbox, lastIncomingDM, peerCompat,
     ownDevices, ownThreads, chatThreads, ownOf, refreshOwnDevices,
     files, readingFiles, loadFiles, loadOlder, hasOlder, routeOf, forgetToken,
     setActive, sendDM, sendFile, flushOutbox, markThreadRead,

@@ -8,11 +8,29 @@
  * iOS y Android sí se abre directamente, porque ahí la abre solo el messenger.
  */
 import { ref } from 'vue'
+import { waitingAccounts, setAccountWaiting } from '@dotrino/proxy-client'
 import { getIdentity } from './identity'
 import { accountId } from './account'
 
 /** La cuenta con mensajes esperando, si no es esta. @type {import('vue').Ref<{ id: string, name: string }|null>} */
 export const waitingAccount = ref(null)
+
+/**
+ * LAS CUENTAS CON ALGO SIN LEER, para el círculo del selector de la barra (dueño, 2026-12-11). Las
+ * apunta el timbre (el service worker, aunque no haya ventana) y cada cuenta al dejarla; aquí se
+ * leen, y la abierta dice lo suyo. @type {import('vue').Ref<string[]>}
+ */
+export const waiting = ref([])
+
+export async function refreshWaiting () { waiting.value = await waitingAccounts() }
+
+/** ¿Le queda algo sin leer a la cuenta abierta? @param {boolean} unread */
+export async function noteMine (unread) {
+  const me = accountId()
+  if (!me) return
+  await setAccountWaiting(me, unread)
+  await refreshWaiting()
+}
 
 /**
  * Apunta que hay algo para `id`. Devuelve true si es de OTRA cuenta de este navegador.
@@ -24,6 +42,8 @@ export async function noteRingFor (id) {
   const identity = await getIdentity()
   const entry = (await identity?.listProfiles?.())?.find((p) => p.id === id)
   if (!entry) return true   // una cuenta que este navegador ya no tiene: no hay nada que ofrecer
+  await setAccountWaiting(id, true)
+  await refreshWaiting()
   waitingAccount.value = { id, name: entry.name || id }
   return true
 }

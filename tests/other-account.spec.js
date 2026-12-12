@@ -41,6 +41,20 @@ test('un aviso de otra cuenta se dice, y la cuenta abierta no cambia sola', asyn
 
   await ring(page, OTHER.id)
   await expect(note).toContainText(OTHER.name)
+  // EL CÍRCULO (dueño, 2026-12-11): en el avatar y en ESA cuenta del selector, no en la abierta.
+  const dot = page.getByTestId('wait-dot')
+  await expect(dot).toBeVisible()
+  const menu = async () => {
+    await page.getByTestId('my-profile').click()
+    await expect(page.locator(`[data-profile="${OTHER.id}"]`).getByTestId('profile-waiting')).toBeVisible()
+    await expect(page.locator(`[data-profile="${mine}"]`).getByTestId('profile-waiting')).toBeHidden()
+  }
+  await menu()
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace('.png', '-other.png') })
+  // Sigue ahí al volver a abrir, sin ningún aviso nuevo.
+  await open(page)
+  await expect(dot).toBeVisible({ timeout: 45_000 })
+  await menu()
   expect(await vault(page).evaluate(() => localStorage.getItem('dotrino.identity.current'))).toBe(mine)
 
   // Abierta desde el aviso, sin ninguna ventana antes: lo mismo, y el enlace se limpia.

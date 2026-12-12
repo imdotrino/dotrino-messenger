@@ -27,6 +27,8 @@ class Notify(private val ctx: Context) {
     init { DotrinoRing.channel(ctx, CHANNEL, t("native.notifChannel"), replaces = "messages") }
 
     fun show(n: MessengerEngine.Notice) {
+        // Its account has something unread: the circle in the bar, also from another account later.
+        Messenger.profile?.pid?.let { com.dotrino.sdk.WaitingAccounts(ctx).set(it, true) }
         val open = Intent(ctx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (n.kind == "message") putExtra(EXTRA_CONTACT, n.fromPubkey)

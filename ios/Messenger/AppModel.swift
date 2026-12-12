@@ -58,6 +58,8 @@ final class AppModel: ObservableObject {
     /// The profile as the web topbar shows it: its name and its avatar (photo or identicon).
     @Published var topbarProfile: DotrinoTopbarProfile?
     @Published var nickname: String?
+    /// The phone's accounts with something unread: a circle on each in the bar's selector.
+    @Published var waiting: Set<String> = WaitingAccounts().all()
 
     /// The APNs token arrives at the app delegate, whenever Apple gives it: kept here and handed
     /// to the session that is running (or to the next one), which registers it with the proxy.
@@ -77,6 +79,27 @@ final class AppModel: ObservableObject {
     static func isOtherAccount(_ account: String?) -> Bool {
         guard let account, let running = current?.profile?.pid else { return false }
         return account != running
+    }
+    private var lastUnread: Bool?
+    private static func clearDelivered(_ pid: String) async {
+        let c = UNUserNotificationCenter.current()
+        c.removeDeliveredNotifications(withIdentifiers: await c.deliveredNotifications().map(\.request)
+            .filter { $0.content.userInfo["account"] as? String == pid }.map(\.identifier))
+    }
+    /// A notice of ANOTHER account: that account gets its circle in the bar.
+    static func noteWaiting(_ account: String?) {
+        guard let account, isOtherAccount(account) else { return }
+        WaitingAccounts().set(account, true)
+        current?.waiting = WaitingAccounts().all()
+    }
+    /// The notices that came with the app closed or behind are still in the notification centre.
+    /// One dismissed there leaves nothing: iOS does not tell the app.
+    func noteDelivered() async {
+        if let pids = try? PhoneProfiles.load().map(\.id) { WaitingAccounts().keepOnly(pids) }
+        for n in await UNUserNotificationCenter.current().deliveredNotifications() {
+            Self.noteWaiting(n.request.content.userInfo["account"] as? String)
+        }
+        waiting = WaitingAccounts().all()
     }
     /// The account first (only in the messenger: the phone's active one stays as it was), then the chat.
     private func openTapped() async {
@@ -212,12 +235,13 @@ final class AppModel: ObservableObject {
         bluetooth.stop()
         engine = nil; session = nil; profile = nil; backup = nil; peersBackup = nil; booted = false; noProfile = false
         contacts = []; requests = []; messages = []; open = nil; code = nil; problem = nil
-        profileKey = nil; topbarProfile = nil; nickname = nil; hasNickname = false
+        lastUnread = nil; profileKey = nil; topbarProfile = nil; nickname = nil; hasNickname = false
         await boot(account: account)
     }
 
     /// On screen and allowed: Bluetooth on. In the background: off (and it stops saying it is there).
     func sceneActive(_ active: Bool) {
+        if active, engine != nil { Task { await noteDelivered() } }
         if active, engine != nil, CBManager.authorization == .allowedAlways { bluetooth.start() }
         else if !active { bluetooth.stop() }
     }
@@ -288,6 +312,14 @@ final class AppModel: ObservableObject {
                                   lastTs: await e.lastActivity(c.key), unread: await e.unread(c.key), own: true))
         }
         chats = people.sorted { $0.lastTs > $1.lastTs }
+        if let pid = profile?.pid {
+            let unread = requests.contains { $0.dir == "in" } || (contacts + devices + chats).contains { $0.unread > 0 }
+            WaitingAccounts().set(pid, unread)
+            // All read: its notices go too, or `noteDelivered` would mark it again from another account.
+            if !unread, lastUnread != false { await Self.clearDelivered(pid) }
+            lastUnread = unread
+        }
+        waiting = WaitingAccounts().all()
         if let pk = open {
             let thread = await e.thread(pk)
             let byId = Dictionary(thread.compactMap { m in m["id"]?.string.map { ($0, m) } }, uniquingKeysWith: { a, _ in a })

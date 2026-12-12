@@ -36,7 +36,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// With the app on screen, only what is for ANOTHER account is shown: what is for this one is
     /// already in the chat.
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions {
-        await AppModel.isOtherAccount(n.request.content.userInfo["account"] as? String) ? [.banner, .list, .sound] : []
+        let account = n.request.content.userInfo["account"] as? String
+        await AppModel.noteWaiting(account)
+        return await AppModel.isOtherAccount(account) ? [.banner, .list, .sound] : []
     }
     func application(_ app: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
         let t = DotrinoPush.token(token)

@@ -322,6 +322,11 @@ class MessengerEngine(
 
     fun thread(pubkey: String): List<JsonObject> = threads.list(pubkey).sortedBy { long(it, "ts") ?: 0 }
 
+    /** Is there anything unread (a message of a chat in the list, or a request)? For the account's circle in the bar. */
+    suspend fun anythingUnread(): Boolean = withContext(engine) {
+        requests().any { it.dir == "in" } ||
+            (contacts().mapNotNull { str(it, "publickey") } + ownDevices().map { it.pub } + chats().mapNotNull { str(it, "publickey") }).any { unread(it) > 0 }
+    }
     fun unread(pubkey: String) = threads.list(pubkey).count { str(it, "dir") == "in" && (it["_read"] as? JsonPrimitive)?.content != "true" }
 
     /** The friend requests, both ways (the inbox of [Friends]). */

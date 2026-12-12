@@ -97,6 +97,7 @@ class MainActivity : Activity() {
         pendingCode = codeIn(intent)
         pendingPeer = peerFrom(intent?.data?.fragment)
         setContentView(shell())
+        offWaiting = com.dotrino.sdk.WaitingAccounts.onChange { ui.post { bar?.waiting = waitingAccounts.all() } }
         boot()
     }
 
@@ -149,7 +150,7 @@ class MainActivity : Activity() {
             done(if (bt.available) null else "nearbyUnavailable")
         }
     }
-    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+    override fun onDestroy() { offWaiting?.invoke(); scope.cancel(); super.onDestroy() }
 
     @Deprecated("Activity without AndroidX: the back button still comes here")
     override fun onBackPressed() {
@@ -179,6 +180,7 @@ class MainActivity : Activity() {
                 // The bar again, now with the profile (its button shows the account in use).
                 setContentView(shell())
                 PushService.register(this@MainActivity)
+                waitingAccounts.keepOnly(Messenger.accounts(this@MainActivity).map { it.id })
                 e.onNotice = { n -> ui.post { onNotice(n) } }
                 Messenger.session?.onStatus { ui.post { renderStatus() } }
                 if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -240,12 +242,20 @@ class MainActivity : Activity() {
         }
         codeChip = code
         val p = Messenger.profile
-        return DotrinoTopbar(this, repo = "imdotrino/dotrino-messenger",
+        val b = DotrinoTopbar(this, repo = "imdotrino/dotrino-messenger",
             brand = DotrinoTopbar.Brand("Messenger", R.drawable.messenger_brand), actions = listOf(code),
             // The PROFILE, as the web topbar shows it: its name and its avatar (photo or identicon).
             profile = p?.topbar()?.let { if (it.name == null) it.copy(name = engine?.nickname) else it },
-        ) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://dotrino.com/"))) }.view
+        ) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://dotrino.com/"))) }
+        b.waiting = waitingAccounts.all()
+        bar = b
+        return b.view
     }
+
+    /** The accounts of the phone with something unread: the bar puts a circle on each ([DotrinoTopbar.waiting]). */
+    private val waitingAccounts by lazy { com.dotrino.sdk.WaitingAccounts(this) }
+    private var bar: DotrinoTopbar? = null
+    private var offWaiting: (() -> Unit)? = null
 
     private var codeChip: TextView? = null
 
@@ -288,6 +298,7 @@ class MainActivity : Activity() {
             c.removeAllViews()
             c.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addSheet?.refresh()
+            Messenger.profile?.pid?.let { waitingAccounts.set(it, e.anythingUnread()) }
         }
     }
 

@@ -37,7 +37,16 @@ test('each person who writes through the WhatsApp agent has a chat', async ({ pa
   await expect(page.getByTestId('chats-title')).toBeVisible()
   await expect(page.getByTestId('chat-item')).toHaveCount(2)
   await expect(page.getByTestId('own-device-item')).toHaveCount(0)
-  await page.getByTestId('chat-item').filter({ hasText: 'Ana' }).click()
+  // Sin leer: el círculo con el número en cada chat, y el de ESTA cuenta en el selector.
+  const row = (name) => page.getByTestId('chat-item').filter({ hasText: name })
+  await expect(row('Ana').locator('.unread')).toHaveText('2')
+  await expect(row('Luis').locator('.unread')).toHaveText('1')
+  await page.getByTestId('my-profile').click()
+  await expect(page.getByTestId('profile-waiting')).toBeVisible()
+  await expect(page.getByTestId('wait-dot')).toBeHidden()   // en el avatar, solo lo de OTRA cuenta
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace('.png', '-menu.png') })
+  await page.getByTestId('my-profile').click()
+  await row('Ana').click()
   await expect(page.getByText('🤖 Asistente')).toBeVisible()
   await expect(page.getByTestId('composer-input')).toBeEnabled()
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT })

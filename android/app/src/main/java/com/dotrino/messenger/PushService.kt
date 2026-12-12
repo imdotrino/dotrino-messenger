@@ -89,6 +89,7 @@ class PushService : FirebaseMessagingService() {
     /** «You have new messages», without who or what: one per account, and tapping it opens that account. */
     private fun emptyNotice(target: com.dotrino.sdk.PhoneProfiles.Entry?) {
         val id = target?.id?.hashCode() ?: 7
+        target?.let { com.dotrino.sdk.WaitingAccounts(this).set(it.id, true) }
         val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         target?.let { intent.putExtra(Notify.EXTRA_ACCOUNT, it.id) }
         val open = PendingIntent.getActivity(this, id, intent,

@@ -16,8 +16,8 @@ settings:
     SWIFT_VERSION: "5.0"
     DEVELOPMENT_TEAM: P7G853375S
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: 0.20.1
-    CURRENT_PROJECT_VERSION: 30
+    MARKETING_VERSION: 0.21.0
+    CURRENT_PROJECT_VERSION: 31
 packages:
   DotrinoNative:
     path: ../native

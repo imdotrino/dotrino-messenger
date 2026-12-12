@@ -20,7 +20,7 @@ import { getNotifications, notifSoundEnabled } from './services/notifications'
 import { getIdentity } from './services/identity'
 import { getReputation } from './services/reputation'
 import { isDisplayed, markDisplayed } from './services/displayedMessages'
-import { waitingAccount, openWaitingAccount } from './services/otherAccount'
+import { waitingAccount, openWaitingAccount, waiting, refreshWaiting, noteMine } from './services/otherAccount'
 import { changed as accountChanged, accountId, forgetAccount } from './services/account'
 import { storeStatus, vaultSyncNow, getStore } from './services/store'
 import { useBackLayer } from '@dotrino/nav/vue'
@@ -295,6 +295,16 @@ watchEffect(() => {
   if (!tb) return
   tb.identity = identityInst.value ?? null
   tb.reputation = reputationInst.value ?? null
+})
+
+// EL CÍRCULO DE CADA CUENTA en el selector (topbar ≥ 0.20): lo de las otras lo apuntó el timbre, y
+// lo de esta lo dice la lista. Se vuelve a decir con cada timbre, que apunta también la abierta.
+watchEffect(() => { if (topbarRef.value) topbarRef.value.waiting = waiting.value })
+const sayMine = () => { noteMine(threads.unreadTotal > 0 || requestCount.value > 0).catch((e) => console.warn('[messenger] waiting accounts:', e)) }
+watch([() => threads.unreadTotal, requestCount], sayMine)
+onMounted(() => {
+  refreshWaiting().then(sayMine, (e) => console.warn('[messenger] waiting accounts:', e))
+  navigator.serviceWorker?.addEventListener('message', (ev) => { if (ev.data?.type === 'cc-push-ring') sayMine() })
 })
 
 // El estado del respaldo en la bóveda, a la vista en el botón de perfil (topbar ≥ 0.13).
