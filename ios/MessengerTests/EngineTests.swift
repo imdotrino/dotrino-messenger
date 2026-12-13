@@ -195,7 +195,7 @@ final class EngineTests: XCTestCase {
         XCTAssertFalse(nothing, "nothing yet: download it")
         try await pc.engine.friends.sendOwn(phone.pubkey, ["type": "DM", "mid": "f-1", "text": "", "ts": 5,
                                                           "file": ["name": "v.mp4", "mime": "video/mp4", "data": .string(Data([1, 2, 3]).base64EncodedString())]])
-        await until("the file is here") { await phone.engine.mediaFile("f-1", name: "v.mp4") != nil && !phone.engine.thread(pc.pubkey).isEmpty }
+        await until("the file is here") { let shown = await !phone.engine.thread(pc.pubkey).isEmpty; return shown && phone.engine.mediaFile("f-1", name: "v.mp4") != nil }
         let again = await phone.engine.alreadyHave(notice("f-1", pcKeys.encPub))
         XCTAssertTrue(again, "a resend is not downloaded")
         let other = await phone.engine.alreadyHave(notice("f-2", pcKeys.encPub))
