@@ -549,6 +549,19 @@ actor MessengerEngine {
         onChange()
     }
 
+    /// ¿YA TENGO ESTE MENSAJE? (`SealedSession.hasMessage`; dueño, 2026-12-13: «se puso a cargar un archivo
+    /// fantasma que creería era uno que ya descargó»). Quien manda reintenta hasta que se le acusa; lo que ya
+    /// está aquí con su archivo no se baja otra vez: se acusa y ya.
+    func alreadyHave(_ a: SealedSession.Arriving) async -> Bool {
+        guard let who = await friends.sender(a), let pk = who.own?.pub ?? who.contact?["publickey"]?.string else { return false }
+        guard let entry = threads.threads().lazy.compactMap({ [threads] t in threads.list(t).first { $0["id"]?.string == a.id } }).first,
+              mediaFile(a.id, name: entry["media"]?["name"]?.string ?? "") != nil else { return false }
+        // The copy of something I wrote on another device of mine is not acknowledged: there, «delivered» is the other person's to say.
+        if entry["dir"]?.string == "out" { return true }
+        try? await sendToContact(pk, ["type": "DM_ACK", "id": .string(a.id)], quiet: true)
+        return true
+    }
+
     private func onDM(_ m: SealedSession.Message, _ pk: String, _ nickname: String, chat: String? = nil) async {
         let file = m.payload["file"]
         guard let text = m.payload["text"]?.string ?? (file?.object != nil ? "" : nil) else { return }

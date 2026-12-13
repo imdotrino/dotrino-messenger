@@ -108,6 +108,12 @@ class MessengerEngine(
     @Volatile var active: String? = null
 
     var onChange: () -> Unit = {}
+    /**
+     * Only HOW FAR a file got changed ([arriving]). Apart from [onChange] because it comes many times
+     * a second: redrawing the whole screen with each one made it impossible to write while a file came
+     * down (dueño, 2026-12-13).
+     */
+    var onProgress: () -> Unit = {}
     var onNotice: (Notice) -> Unit = {}
     /** How many new messages and requests have arrived since this engine started: the ring waits for it to move. */
     @Volatile var received: Int = 0; private set
@@ -163,6 +169,7 @@ class MessengerEngine(
         // «Recibiendo un archivo… 66 %» pegado debajo de un video que ya había llegado). Uno de una
         // parte vieja puede terminar después del de «entero»: lo terminado se recuerda y no vuelve,
         // y el aviso no retrocede. Todo bajo un candado: leer y escribir `arriving` va junto.
+        var advanced = false   // the bubble was there already: only its «N %» moved
         synchronized(arrivingDone) {
             if (a.failed) {
                 arrivingDone[a.id] = true
@@ -178,11 +185,28 @@ class MessengerEngine(
                 val cur = arriving[key]
                 if (cur?.id == a.id && cur.got >= a.got) return
                 arriving = arriving + (key to Arriving(a.id, a.got, a.of, since = cur?.since ?: now()))
+                advanced = cur?.id == a.id
             }
         }
-        changed()
+        if (advanced) runCatching { onProgress() } else changed()
         if (a.done) forgetIfNeverShows(key, a.id)
         else if (!a.failed) forgetIfStalled(key, a.id, a.got)
+    }
+
+    /**
+     * ¿YA TENGO ESTE MENSAJE? ([SealedSession.hasMessage]; dueño, 2026-12-13: «se puso a cargar un archivo
+     * fantasma que creería era uno que ya descargó»). Quien manda reintenta hasta que se le acusa; lo que ya
+     * está aquí con su archivo no se baja otra vez: se acusa y ya.
+     */
+    suspend fun alreadyHave(a: SealedSession.Arriving): Boolean {
+        val who = friends.sender(a) ?: return false
+        val entry = threads.threads().firstNotNullOfOrNull { pk -> threads.list(pk).firstOrNull { str(it, "id") == a.id } } ?: return false
+        if (mediaFile(a.id) == null) return false
+        // The copy of something I wrote on another device of mine is not acknowledged: there, «delivered» is the other person's to say.
+        if (str(entry, "dir") == "out") return true
+        val pk = who.own?.pub ?: who.contact?.let { str(it, "publickey") } ?: return false
+        runCatching { sendToContact(pk, buildJsonObject { put("type", "DM_ACK"); put("id", a.id) }, quiet = true) }.onFailure { onWarn("ack", it) }
+        return true
     }
 
     /** The message that was «processing» in [pk]'s chat is there now: the bubble goes. */

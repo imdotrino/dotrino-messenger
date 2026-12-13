@@ -197,6 +197,8 @@ final class AppModel: ObservableObject {
             // THE ACCOUNT'S CDN (dotrino-native 0.70.0): on connecting, ask my other devices (the
             // terminal, the vault, another messenger open) what they keep for me — what never arrived
             // comes now; and keep, while this app lives, what arrives also for them.
+            // What is already here is not downloaded again when its sender resends it (dotrino-native 0.74.0).
+            s.hasMessage = { [weak e] a in await e?.alreadyHave(a) ?? false }
             s.accountMembers = { [e] in await e.ownDevices().map { LanSignals.Member(pub: $0.pub, encPub: $0.encPub) } }
             // A DEVICE PAIRED LATER is not in the record this phone holds: the vault says it (on
             // connecting, and when someone unknown writes), and then my devices are asked again.

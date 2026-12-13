@@ -32,6 +32,7 @@ import com.dotrino.sdk.ui.DotrinoTopbar
 import com.dotrino.sdk.ui.DotrinoLocale
 import com.dotrino.sdk.ui.IdentityRequired
 import com.dotrino.sdk.ui.QrScanView
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -176,6 +177,8 @@ class MainActivity : Activity() {
                 engine = e
                 e.active = if (resumed) open else null
                 e.onChange = { rerenderSoon() }
+                // How far a file got: in an open chat only its line moves; the composer is not touched.
+                e.onProgress = { ui.post { if (open != null) conversation?.showProgress() else rerenderSoon() } }
                 e.onSync = { ui.post { renderStatus() } }
                 // The bar again, now with the profile (its button shows the account in use).
                 setContentView(shell())
@@ -285,18 +288,33 @@ class MainActivity : Activity() {
         ui.postDelayed({ rerenderQueued = false; render() }, 60)
     }
 
+    /** The conversation on the screen, or null: while it is the same chat it is updated, not rebuilt. */
+    private var conversation: Conversation? = null
+    private val renderLock = kotlinx.coroutines.sync.Mutex()
+
     private fun render() {
         val e = engine ?: return
         renderStatus()
         val c = content ?: return
         scope.launch {
-            val view = when {
-                !e.hasNickname -> nicknameScreen(e)
-                open != null -> Conversation(this@MainActivity, e, open!!, ::closeConversation, ::openRate, firstUnread, convPlace, ::rerenderSoon).build()
-                else -> listScreen(e)
+            // One at a time: building suspends, and two at once would put two conversations, the second
+            // one over the composer already in use.
+            renderLock.withLock {
+                val pk = open
+                val cur = conversation?.takeIf { e.hasNickname && it.pk == pk && it.isIn(c) }
+                // THE OPEN CHAT STAYS (dueño, 2026-12-13: «al descargar era imposible escribir»): its
+                // messages are rebuilt, the composer is not. A new one loses the focus and the keyboard.
+                if (cur != null) { cur.update(); return@withLock }
+                val conv = if (e.hasNickname && pk != null) Conversation(this@MainActivity, e, pk, ::closeConversation, ::openRate, firstUnread, convPlace, ::rerenderSoon) else null
+                val view = when {
+                    !e.hasNickname -> nicknameScreen(e)
+                    conv != null -> conv.build()
+                    else -> listScreen(e)
+                }
+                conversation = conv
+                c.removeAllViews()
+                c.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             }
-            c.removeAllViews()
-            c.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addSheet?.refresh()
             Messenger.profile?.pid?.let { waitingAccounts.set(it, e.anythingUnread()) }
         }
@@ -441,7 +459,7 @@ class MainActivity : Activity() {
         // Noted BEFORE marking it read: the conversation starts there (owner, 2026-12-04).
         val th = engine?.thread(pk).orEmpty()
         firstUnread = th.firstOrNull { str(it, "dir") == "in" && (it["_read"] as? kotlinx.serialization.json.JsonPrimitive)?.content != "true" }?.let { str(it, "id") }?.ifEmpty { null }
-        convPlace.pk = null
+        convPlace.pk = null; conversation = null
         open = pk
         engine?.active = if (resumed) pk else null
         notify.clear(pk)

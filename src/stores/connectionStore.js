@@ -139,7 +139,9 @@ export const useConnectionStore = defineStore('connection', () => {
         accountMembers: () => getFriends().ownDevices(),
         // Y este messenger GUARDA, mientras está abierto, lo que recibe también para mis otros
         // aparatos (y lo que les manda): dos messenger abiertos son CDN el uno del otro.
-        cdnStore
+        cdnStore,
+        // Lo que ya está aquí no se baja otra vez cuando quien lo mandó lo reenvía.
+        hasMessage: (id, from, meta) => import('./threadsStore.js').then(m => m.useThreadsStore().alreadyHave(id, from, meta))
       })
       if (!handlersSetup) { setupHandlers(); handlersSetup = true }
       const assigned = await wsProxyClient.connect()

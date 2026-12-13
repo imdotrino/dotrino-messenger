@@ -182,6 +182,28 @@ final class EngineTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(after, before, "written at ts 5, but it ARRIVED now")
     }
 
+    /// El «archivo fantasma» (dueño, 2026-12-13): lo que se reenvía y ya está aquí no se baja otra vez, y se acusa.
+    func testWhatIsAlreadyHereIsNotDownloadedAgain() async throws {
+        let net = Net(), phoneKeys = SoftKeys(), pcKeys = SoftKeys()
+        let record = recordOf((phoneKeys, "Teléfono"), (pcKeys, "PC de casa"))
+        let media = FileManager.default.temporaryDirectory.appendingPathComponent("media-" + UUID().uuidString)
+        let phone = await Person(net, "Tel", keys: phoneKeys, acta: record, media: media), pc = await Person(net, "PC", keys: pcKeys, acta: record)
+        func notice(_ id: String, _ enc: String) -> SealedSession.Arriving {
+            SealedSession.Arriving(fromToken: nil, fromPubkey: pcKeys.publickey, senderEncPub: enc, id: id, got: 0, of: 1)
+        }
+        let nothing = await phone.engine.alreadyHave(notice("f-1", pcKeys.encPub))
+        XCTAssertFalse(nothing, "nothing yet: download it")
+        try await pc.engine.friends.sendOwn(phone.pubkey, ["type": "DM", "mid": "f-1", "text": "", "ts": 5,
+                                                          "file": ["name": "v.mp4", "mime": "video/mp4", "data": .string(Data([1, 2, 3]).base64EncodedString())]])
+        await until("the file is here") { await phone.engine.mediaFile("f-1", name: "v.mp4") != nil && !phone.engine.thread(pc.pubkey).isEmpty }
+        let again = await phone.engine.alreadyHave(notice("f-1", pcKeys.encPub))
+        XCTAssertTrue(again, "a resend is not downloaded")
+        let other = await phone.engine.alreadyHave(notice("f-2", pcKeys.encPub))
+        XCTAssertFalse(other, "another message is")
+        let impostor = await phone.engine.alreadyHave(notice("f-1", SoftKeys().encPub))
+        XCTAssertFalse(impostor, "an impostor learns nothing")
+    }
+
     func testARequestIsControlNotChatAndAcceptMakesContacts() async throws {
         let net = Net()
         let ana = await Person(net, "Ana"), beto = await Person(net, "Beto")

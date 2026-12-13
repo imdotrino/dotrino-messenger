@@ -372,6 +372,45 @@ class EngineTest {
         assertTrue("an impostor shows nothing", phone.engine.arriving.isEmpty())
     }
 
+    /** El «archivo fantasma» (dueño, 2026-12-13): lo que se reenvía y ya está aquí no se baja otra vez, y se acusa. */
+    @Test fun whatIsAlreadyHereIsNotDownloadedAgainAndIsAcknowledged() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val record = recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa")
+        val media = java.nio.file.Files.createTempDirectory("media").toFile()
+        val phone = Person(net, "Tel", phoneKeys, record, media = media); val pc = Person(net, "PC", pcKeys, record)
+        fun notice(id: String, enc: String = pcKeys.encPub) = SealedSession.Arriving(null, pcKeys.publickey, enc, id, 0, 1)
+        assertEquals("nothing yet: download it", false, phone.engine.alreadyHave(notice("f-1")))
+        pc.engine.friends.sendOwn(phone.pubkey, kotlinx.serialization.json.buildJsonObject {
+            put("type", "DM"); put("mid", "f-1"); put("text", ""); put("ts", 5L)
+            put("file", kotlinx.serialization.json.buildJsonObject { put("name", "v.mp4"); put("mime", "video/mp4"); put("data", java.util.Base64.getEncoder().encodeToString(ByteArray(10) { 1 })) })
+        })
+        until("the file is here, and acknowledged") { phone.engine.mediaFile("f-1") != null && pc.phone.got.count { it == "DM_ACK" } == 1 }
+        assertEquals("a resend is not downloaded", true, phone.engine.alreadyHave(notice("f-1")))
+        until("and it is acknowledged again, so the sender stops") { pc.phone.got.count { it == "DM_ACK" } == 2 }
+        assertEquals("another message is", false, phone.engine.alreadyHave(notice("f-2")))
+        assertEquals("an impostor learns nothing", false, phone.engine.alreadyHave(notice("f-1", SoftKeys().encPub)))
+        // The entry came by the vault's backup, without the file: it has to be downloaded.
+        assertTrue(phone.engine.mediaFile("f-1")!!.delete())
+        assertEquals("without its file, it is downloaded", false, phone.engine.alreadyHave(notice("f-1")))
+    }
+
+    /** Cuánto va de un archivo no redibuja la pantalla: con el campo de escribir rehecho en cada parte no se podía escribir. */
+    @Test fun howFarAFileGotIsNotAChangeOfTheScreen() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val phone = Person(net, "Tel", phoneKeys, recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa"))
+        fun part(got: Int, done: Boolean = false) = phone.phone.arriving.forEach { it(SealedSession.Arriving(null, pcKeys.publickey, pcKeys.encPub, "p1", got, 40, done)) }
+        delay(200)
+        val changes = java.util.concurrent.atomic.AtomicInteger(); val steps = java.util.concurrent.atomic.AtomicInteger()
+        phone.engine.onChange = { changes.incrementAndGet() }; phone.engine.onProgress = { steps.incrementAndGet() }
+        part(1)
+        until("the bubble shows: a change") { changes.get() == 1 }
+        for (g in 2..30) { part(g); until("part $g") { phone.engine.arriving[pcKeys.publickey]?.got == g } }
+        until("the rest is only progress") { steps.get() == 29 }
+        assertEquals(1, changes.get())
+        part(40, done = true)
+        until("whole: a change again") { changes.get() == 2 }
+    }
+
     /**
      * LOS AVISOS DE UNA PARTE LLEGAN DESORDENADOS (dueño, 2026-12-06: «Recibiendo un archivo… 66 %»
      * pegado debajo de un video que ya había llegado). Cada aviso se atiende en su corrutina: el de

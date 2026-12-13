@@ -144,6 +144,8 @@ object Messenger {
         // THE ACCOUNT'S CDN (dotrino-native 0.70.0): on connecting, ask my other devices (the
         // terminal, the vault, another messenger open) what they keep for me — what never arrived
         // comes now; and keep, while this app lives, what arrives also for them.
+        // What is already here is not downloaded again when its sender resends it (dotrino-native 0.74.0).
+        s.hasMessage = { a -> e.alreadyHave(a) }
         s.accountMembers = { e.ownDevices().map { com.dotrino.sdk.LanSignals.Member(it.pub, it.encPub) } }
         // A DEVICE PAIRED LATER is not in the record this phone holds: the vault says it (on
         // connecting, and when someone unknown writes), and then my devices are asked again.

@@ -549,7 +549,8 @@ export const useThreadsStore = defineStore('threads', () => {
       // No cabe por el camino de ahora: sale cuando el contacto se conecte, o cuando haya
       // canal directo. Se dice en la burbuja, no se queda en un ⌛ mudo.
       if (asError(e).code === 'too-big-for-queue') updateEntry(item.pubkey, item.entryId, { waits: 'online' })
-      if (['too-big-for-relay', 'direct-lost', 'needs-direct-or-config'].includes(asError(e).code || '')) updateEntry(item.pubkey, item.entryId, { waits: 'direct' })
+      // `not-paired`: una cuenta sin bóveda tampoco tiene buzón donde dejarlo.
+      if (['too-big-for-relay', 'direct-lost', 'needs-direct-or-config', 'not-paired'].includes(asError(e).code || '')) updateEntry(item.pubkey, item.entryId, { waits: 'direct' })
       // La otra punta dijo en su saludo que no entiende bytes (una versión anterior, la app
       // nativa): sale cuando se actualice y vuelva a saludar.
       if (asError(e).code === 'peer-no-binary') updateEntry(item.pubkey, item.entryId, { waits: 'version' })
@@ -705,6 +706,26 @@ export const useThreadsStore = defineStore('threads', () => {
       return
     }
     incoming.value = { ...incoming.value, [key]: { id: p.id, got: p.got, of: p.of, since } }
+  }
+
+  /**
+   * ¿YA TENGO ESTE MENSAJE? (`hasMessage` de proxy-client 0.71.0; dueño, 2026-12-13: «se puso a cargar
+   * un archivo fantasma que creería era uno que ya descargó»). Quien manda reintenta hasta que se le
+   * acusa; lo que ya está aquí no se baja otra vez: se acusa y ya.
+   * @param {string} id @param {string} fromToken @param {any} meta
+   * @returns {Promise<boolean>}
+   */
+  const alreadyHave = async (id, fromToken, meta) => {
+    const entry = Object.values(threads.value).flat().find((e) => e.id === id)
+    if (!entry) return false
+    const who = await friends.authenticate(fromToken, meta)
+    const pubkey = who?.own?.pub || who?.contact?.publickey
+    if (!pubkey) return false
+    // La copia de algo que escribí en otro aparato mío no se acusa: allí «entregado» lo dice el destinatario.
+    if (entry.dir === 'out') return true
+    try { await sendToContact(pubkey, { type: 'DM_ACK', id }, { quiet: true }) }
+    catch (e) { console.warn('[messenger] ack failed:', asError(e).code || '', asError(e).message) }
+    return true
   }
 
   /** Their version (§14): noted, not blocking — talking to a version that does not understand looks like silence. */
@@ -1014,7 +1035,7 @@ export const useThreadsStore = defineStore('threads', () => {
     ownDevices, ownThreads, chatThreads, ownOf, refreshOwnDevices,
     files, readingFiles, loadFiles, loadOlder, hasOlder, routeOf, forgetToken,
     setActive, sendDM, sendFile, flushOutbox, markThreadRead,
-    handleIncoming, incoming, lastActivity, handleIncomingProgress, sendHelloTo, sendContactRequest,
+    handleIncoming, incoming, lastActivity, handleIncomingProgress, alreadyHave, sendHelloTo, sendContactRequest,
     askRatingsAbout, load,
     requests, acceptRequest, dismissRequest
   }

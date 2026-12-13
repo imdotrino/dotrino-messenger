@@ -14,7 +14,7 @@ import kotlinx.serialization.json.JsonPrimitive
 class Conversation(
     private val a: MainActivity,
     private val e: MessengerEngine,
-    private val pk: String,
+    val pk: String,
     private val onBack: () -> Unit,
     private val onRate: (String) -> Unit,
     /** The first message that was unread when it opened: the «New» separator goes before it, and the scroll starts there. */
@@ -59,19 +59,61 @@ class Conversation(
         const val WINDOW = 30
     }
 
+    /** Header and messages: what [update] rebuilds. The composer lives below, outside of it. */
+    private var top: LinearLayout? = null
+    /** «Receiving a file… N %», if it is on the screen ([showProgress]). */
+    private var arrivingText: android.widget.TextView? = null
+    private var root: LinearLayout? = null
+    private var showCanWrite: (Boolean) -> Unit = {}
+
+    /** Is this conversation the one on the screen, inside [parent]? */
+    fun isIn(parent: ViewGroup) = root != null && root?.parent === parent
+
+    /** The whole screen, once per opening; after that, [update]. */
     suspend fun build(): View {
+        val root = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+        val top = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+        this.top = top
+        root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        if (place.pk != pk) { place.replyTo = null; place.draft = "" }
+        composer(root)
+        this.root = root
+        update()
+        return root
+    }
+
+    /**
+     * Something changed (a message, a receipt, presence): header and messages again. THE COMPOSER IS NOT
+     * TOUCHED (dueño, 2026-12-13: «al descargar era imposible escribir»): a new text field loses the
+     * focus, the keyboard and the word being written.
+     */
+    suspend fun update() {
+        val fresh = messages()
+        val top = top ?: return
+        top.removeAllViews()
+        fresh.forEach { (v, lp) -> top.addView(v, lp) }
+        showCanWrite(e.canWrite(pk))
+        if (place.replyTo != null && place.replyTo !in byId) showReply(null)
+    }
+
+    /** Only how far a file got: its line, in place. */
+    fun showProgress() { e.arriving[pk]?.let { arrivingText?.text = arrivingLabel(it) } }
+
+    private fun arrivingLabel(x: MessengerEngine.Arriving) =
+        if (x.processing) t("conv.processing") else t("conv.arriving", "pct" to (x.got * 100 / x.of).toString())
+
+    /** Header, version notice and messages, not attached yet. */
+    private suspend fun messages(): List<Pair<View, LinearLayout.LayoutParams>> {
+        val out = mutableListOf<Pair<View, LinearLayout.LayoutParams>>()
+        fun put(v: View) { out += v to LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) }
         val contact = e.contacts().firstOrNull { str(it, "publickey") == pk }
         // One of MY devices (the record's): its name is the record's label, and there is nothing to rate.
         val own = e.ownDevice(pk)
         val chat = chatIdOf(pk) != null
         val name = (if (chat) e.chatTitle(pk) else own?.label ?: str(contact, "nickname")).ifEmpty { pk.take(8) }
         val online = e.isOnline(pk)
-        // An account with no known device (Dotrino before it writes): nobody to send to. The
-        // composer is there, off, with the reason.
-        val canWrite = e.canWrite(pk)
-        val root = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
 
-        root.addView(LinearLayout(a).apply {
+        put(LinearLayout(a).apply {
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(a.col(R.color.m_card)); setPadding(a.px(8), a.px(10), a.px(12), a.px(10))
             addView(a.label("←", 22f).apply { setPadding(a.px(10), a.px(4), a.px(12), a.px(4)); contentDescription = t("conv.back"); tag = "conv-back"; setOnClickListener { onBack() } })
@@ -86,7 +128,7 @@ class Conversation(
 
         // Version notice (§14): shown, never blocking.
         e.peerCompat[pk]?.let { mark ->
-            root.addView(a.label(t("conv.compat.$mark"), 13f, a.col(R.color.m_text)).apply {
+            put(a.label(t("conv.compat.$mark"), 13f, a.col(R.color.m_text)).apply {
                 setBackgroundColor(a.col(R.color.m_card2)); setPadding(a.px(16), a.px(8), a.px(16), a.px(8))
             })
         }
@@ -94,8 +136,6 @@ class Conversation(
         val list = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(a.px(12), a.px(12), a.px(12), a.px(12)) }
         val thread = e.thread(pk)
         byId = thread.associateBy { str(it, "id") }
-        if (place.pk != pk) { place.replyTo = null; place.draft = "" }
-        if (place.replyTo != null && place.replyTo !in byId) place.replyTo = null
         if (thread.isEmpty()) {
             list.add(a.label(t("conv.emptyBig"), 18f, bold = true).apply { gravity = Gravity.CENTER }, top = 40)
             list.add(a.label(t("conv.emptySmall"), 15f, a.col(R.color.m_muted)).apply { gravity = Gravity.CENTER }, top = 6)
@@ -121,6 +161,7 @@ class Conversation(
                 refresh()
             }.apply { tag = "show-more" }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = a.px(6) })
         }
+        rows.clear()
         var newSep: View? = null
         for (m in visible) {
             if (firstUnread != null && str(m, "id") == firstUnread) newSep = newSeparator().also { list.add(it, top = 14) }
@@ -131,6 +172,7 @@ class Conversation(
         // A file on its way in parts: «Receiving a file… N %» at the end, then «Opening the
         // message…» once it is whole, until the message itself shows (with a spinner: it moves).
         val arriving = e.arriving[pk]
+        arrivingText = null
         if (arriving != null) list.add(LinearLayout(a).apply {
             gravity = Gravity.START; tag = if (arriving.processing) "msg-processing" else "msg-arriving"
             addView(LinearLayout(a).apply {
@@ -138,12 +180,11 @@ class Conversation(
                 background = rounded(a.col(R.color.m_card), a.px(18), 0, 0)
                 setPadding(a.px(14), a.px(10), a.px(14), a.px(10))
                 addView(android.widget.ProgressBar(a, null, android.R.attr.progressBarStyleSmall).apply { isIndeterminate = true }, LinearLayout.LayoutParams(a.px(16), a.px(16)).apply { rightMargin = a.px(8) })
-                val text = if (arriving.processing) t("conv.processing") else t("conv.arriving", "pct" to (arriving.got * 100 / arriving.of).toString())
-                addView(a.label(text, 14f, a.col(R.color.m_muted)).apply { setTypeface(typeface, android.graphics.Typeface.ITALIC) })
+                addView(a.label(arrivingLabel(arriving), 14f, a.col(R.color.m_muted)).apply { setTypeface(typeface, android.graphics.Typeface.ITALIC); arrivingText = this })
             })
         }, top = 6)
         val scroll = ScrollView(a).apply { addView(list); isFillViewport = true }
-        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        out += scroll to LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         // It opens at the first unread (with everything read, at the last); when something new
         // arrives, it follows the last; any other rebuild (a receipt, presence, marking it read)
         // stays where it was: one scroll on opening, not one per change.
@@ -185,6 +226,11 @@ class Conversation(
         })
         scroll.setOnScrollChangeListener { _, _, y, _, _ -> if (place.pk == pk) place.y = y }
 
+        return out
+    }
+
+    /** What is written with: «Replying to …», the field and the button. Built once, at the bottom of [root]. */
+    private fun composer(root: LinearLayout) {
         val input = a.field(t("conv.placeholder"), single = false).apply {
             tag = "composer-input"; maxLines = 5; imeOptions = EditorInfo.IME_ACTION_SEND
             background = rounded(a.col(R.color.m_card), a.px(24), a.px(1), a.col(R.color.m_line2))
@@ -225,12 +271,17 @@ class Conversation(
                 a.launch { runCatching { e.sendDM(pk, text, re) }.onFailure { a.toast(t("native.sealFailed", "reason" to (it.message ?: ""))) } }
             }
         }
-        if (!canWrite) {
-            input.isEnabled = false; send.isEnabled = false; send.alpha = 0.4f
-            root.addView(a.label(t("conv.noDevices"), 13f, a.col(R.color.m_muted)).apply {
-                tag = "no-devices"; setBackgroundColor(a.col(R.color.m_card2)); setPadding(a.px(16), a.px(10), a.px(16), a.px(10))
-            })
+        // An account with no known device (Dotrino before it writes): nobody to send to. The
+        // composer is there, off, with the reason.
+        val noDevices = a.label(t("conv.noDevices"), 13f, a.col(R.color.m_muted)).apply {
+            tag = "no-devices"; setBackgroundColor(a.col(R.color.m_card2)); setPadding(a.px(16), a.px(10), a.px(16), a.px(10))
         }
+        showCanWrite = { can ->
+            if (input.isEnabled != can) input.isEnabled = can
+            send.isEnabled = can; send.alpha = if (can) 1f else 0.4f
+            noDevices.visibility = if (can) View.GONE else View.VISIBLE
+        }
+        root.addView(noDevices)
         root.addView(replyBar)
         root.addView(LinearLayout(a).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -238,7 +289,6 @@ class Conversation(
             addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(send, LinearLayout.LayoutParams(a.px(46), a.px(46)).apply { leftMargin = a.px(8) })
         })
-        return root
     }
 
     /** «New»: a line with the word, before the first message that was unread. */
