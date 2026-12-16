@@ -60,6 +60,8 @@ class MessengerEngine(
     private val quietMs: Long = QUIET_MS,
     /** Lo «procesando» que no termina de aparecer en este plazo se quita (y se dice en el log). */
     private val processingMs: Long = PROCESSING_MS,
+    private val resendWaitMs: Long = 120_000L,
+    private val failedShowMs: Long = 10 * 60_000L,
 ) {
     companion object {
         const val PROTOCOL = 2
@@ -148,7 +150,15 @@ class MessengerEngine(
      * 2026-12-10: «después de finalizar con la carga la carga desaparece y demora varios segundos
      * en aparecer el mensaje, es inquietante»).
      */
-    data class Arriving(val id: String, val got: Int, val of: Int, val processing: Boolean = false, val since: Long = System.currentTimeMillis())
+    data class Arriving(
+        val id: String, val got: Int, val of: Int, val processing: Boolean = false, val since: Long = System.currentTimeMillis(),
+        /**
+         * BY WHERE IT COMES AND WHY IT DOES NOT ARRIVE (dueño, 2026-12-16: «una burbuja que explique qué
+         * pasa con el archivo, por qué no llega o cómo va llegando»). [via] is the road the pillar saw;
+         * a failure stays in the chat with its [code]; [retrying]: the sender resends it another way.
+         */
+        val via: String = "proxy", val failed: Boolean = false, val code: String? = null, val status: Int? = null, val retrying: Boolean = false,
+    )
 
     /** What is arriving in parts, by chat (the contact's account, or my device). */
     @Volatile var arriving: Map<String, Arriving> = emptyMap()
@@ -174,23 +184,24 @@ class MessengerEngine(
             if (a.failed) {
                 arrivingDone[a.id] = true
                 arrivingThread.remove(a.id)
-                if (arriving[key]?.id != a.id) return
-                arriving = arriving - key
+                arriving = arriving + (key to Arriving(a.id, a.got, a.of, via = a.via, failed = true, code = a.code ?: "failed", status = a.status, retrying = a.retrying))
+                onWarn("a message did not arrive by ${a.via}: ${a.code}${a.status?.let { " ($it)" } ?: ""}${if (a.retrying) ", the sender resends it another way" else ""}", null)
             } else if (a.done) {
                 if (arrivingDone.put(a.id, true) == true) return
                 arrivingThread.remove(a.id)
-                arriving = arriving + (key to Arriving(a.id, a.of, a.of, processing = true, since = arriving[key]?.since ?: now()))
+                arriving = arriving + (key to Arriving(a.id, a.of, a.of, processing = true, since = arriving[key]?.since ?: now(), via = a.via))
             } else {
                 if (arrivingDone.containsKey(a.id)) return
                 val cur = arriving[key]
                 if (cur?.id == a.id && cur.got >= a.got) return
-                arriving = arriving + (key to Arriving(a.id, a.got, a.of, since = cur?.since ?: now()))
+                arriving = arriving + (key to Arriving(a.id, a.got, a.of, since = if (cur == null || cur.failed) now() else cur.since, via = a.via))
                 advanced = cur?.id == a.id
             }
         }
         if (advanced) runCatching { onProgress() } else changed()
         if (a.done) forgetIfNeverShows(key, a.id)
-        else if (!a.failed) forgetIfStalled(key, a.id, a.got)
+        else if (a.failed) forgetFailed(key, a.id, a.retrying)
+        else forgetIfStalled(key, a.id, a.got)
     }
 
     /**
@@ -212,7 +223,8 @@ class MessengerEngine(
     /** The message that was «processing» in [pk]'s chat is there now: the bubble goes. */
     private fun landed(pk: String) {
         val gone = synchronized(arrivingDone) {
-            if (arriving[pk]?.processing != true) return@synchronized false
+            val cur = arriving[pk]
+            if (cur?.processing != true && cur?.failed != true) return@synchronized false
             arriving = arriving - pk
             true
         }
@@ -259,12 +271,42 @@ class MessengerEngine(
             delay(arrivingStallMs)
             val gone = synchronized(arrivingDone) {
                 val cur = arriving[key]
-                if (cur?.id != id || cur.got != got) return@synchronized false
+                if (cur?.id != id || cur.got != got || cur.failed) return@synchronized false
                 arrivingDone[id] = true
+                // It stays in the chat saying so, instead of vanishing.
+                arriving = arriving + (key to cur.copy(failed = true, code = "mailbox-stalled"))
+                true
+            }
+            if (gone) { arrivingThread.remove(id); onWarn("a file stopped arriving at part $got", null); changed(); forgetFailed(key, id, false) }
+        }
+    }
+
+    /**
+     * A failure stays in the chat a while: one being resent waits [resendWaitMs] for the resend and
+     * then says the sender did not; one that is over stays [failedShowMs] (or until something else
+     * comes in that chat).
+     */
+    private fun forgetFailed(key: String, id: String, retrying: Boolean) {
+        scope.launch {
+            if (retrying) {
+                delay(resendWaitMs)
+                val over = synchronized(arrivingDone) {
+                    val cur = arriving[key]
+                    if (cur?.id != id || !cur.failed || !cur.retrying) return@synchronized false
+                    arriving = arriving + (key to cur.copy(retrying = false, code = "resend-timeout", status = null))
+                    true
+                }
+                if (!over) return@launch
+                onWarn("the sender did not resend it", null); changed()
+            }
+            delay(failedShowMs)
+            val gone = synchronized(arrivingDone) {
+                val cur = arriving[key]
+                if (cur?.id != id || !cur.failed || cur.retrying) return@synchronized false
                 arriving = arriving - key
                 true
             }
-            if (gone) { arrivingThread.remove(id); onWarn("a file stopped arriving at part $got", null); changed() }
+            if (gone) changed()
         }
     }
 

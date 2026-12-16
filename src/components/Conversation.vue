@@ -1,5 +1,6 @@
 <script setup>
 import { ref, nextTick, watch, computed, onUnmounted } from 'vue'
+import { arrivingText } from '../arriving.js'
 import { useThreadsStore } from '../stores/threadsStore'
 import { useContactsStore } from '../stores/contactsStore'
 import { t, locale } from '../i18n'
@@ -457,10 +458,10 @@ const grouped = computed(() => {
           </div>
         </div>
       </template>
-      <div v-if="arriving" class="msg in" :data-testid="arriving.processing ? 'msg-processing' : 'msg-arriving'">
-        <div class="bubble arriving">
-          <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
-          {{ arriving.processing ? t.conv.processing : t.conv.arriving.replace('{pct}', String(Math.floor(arriving.got * 100 / arriving.of))) }}
+      <div v-if="arriving" class="msg in" :data-testid="arriving.processing ? 'msg-processing' : arriving.failed ? (arriving.retrying ? 'msg-arriving-retry' : 'msg-arriving-failed') : 'msg-arriving'">
+        <div class="bubble arriving" :class="{ 'arriving-failed': arriving.failed && !arriving.retrying }">
+          <span v-if="!arriving.failed || arriving.retrying" class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          {{ arrivingText(t, arriving, 'long') }}
         </div>
       </div>
     </div>
@@ -687,6 +688,7 @@ const grouped = computed(() => {
 .photo-coming { background: color-mix(in srgb, currentColor 12%, transparent); cursor: default; }
 .older { text-align: center; font-size: 12px; color: var(--muted); padding: 6px 0; }
 .arriving { color: var(--muted); font-style: italic; display: flex; align-items: center; gap: 8px; }
+.arriving-failed { color: var(--dt-on-surface, inherit); font-style: normal; }
 .dots { display: inline-flex; gap: 3px; }
 .dots i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .3; animation: dot 1.2s infinite; }
 .dots i:nth-child(2) { animation-delay: .2s; }

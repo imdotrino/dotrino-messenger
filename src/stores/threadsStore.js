@@ -648,8 +648,16 @@ export const useThreadsStore = defineStore('threads', () => {
   // Quién es se resuelve como un mensaje (`friends.authenticate`): un extraño no enseña nada.
   // Y CUANDO YA ESTÁ ENTERO, «abriendo el mensaje…» hasta que aparece (dueño, 2026-12-10: «después
   // de finalizar con la carga la carga desaparece y demora varios segundos en aparecer el mensaje»).
-  /** @type {import('vue').Ref<Record<string, { id: string, got: number, of: number, processing?: boolean, since: number }>>} */
+  // Y POR DÓNDE VIENE Y POR QUÉ NO LLEGA (dueño, 2026-12-16: «una burbuja que explique qué pasa con
+  // el archivo, por qué no llega o cómo va llegando»): `via` es el camino que el pilar ve, y un fallo
+  // se queda en el chat con su motivo. Si quien lo mandó lo reenvía por otro camino (`retrying`), la
+  // burbuja lo dice y espera; el reenvío la reemplaza.
+  /** @type {import('vue').Ref<Record<string, { id: string, got: number, of: number, via?: string, processing?: boolean, failed?: boolean, code?: string, status?: number, retrying?: boolean, since: number }>>} */
   const incoming = ref({})
+  /** Lo que espera un reenvío y no recibe nada en este plazo pasa a «no llegó». */
+  const RESEND_WAIT_MS = 120_000
+  /** Un «no llegó» se queda en el chat este rato (o hasta que llegue otra cosa de ese chat). */
+  const FAILED_SHOW_MS = 10 * 60_000
   /** Lo «abriendo» que no se vuelve mensaje en este plazo se quita (y se dice en la consola). */
   const PROCESSING_MS = 60_000
   /** @param {string} key */
@@ -658,7 +666,7 @@ export const useThreadsStore = defineStore('threads', () => {
     incoming.value = rest
   }
   /** El mensaje que se estaba abriendo en el chat de `pubkey` ya está: la burbuja se va. @param {string} pubkey */
-  const landed = (pubkey) => { if (incoming.value[pubkey]?.processing) dropIncoming(pubkey) }
+  const landed = (pubkey) => { const x = incoming.value[pubkey]; if (x?.processing || x?.failed) dropIncoming(pubkey) }
   /**
    * CUÁNDO SE MOVIÓ EL CHAT, para el orden de la lista (dueño, 2026-12-10: «los chats se ordenan de
    * acuerdo a la recepción de mensajes»): cuándo LLEGÓ aquí un mensaje (`rx`), no cuándo lo escribió
@@ -690,14 +698,26 @@ export const useThreadsStore = defineStore('threads', () => {
     const key = await thread
     if (p.failed) {
       incomingThread.delete(p.id)
-      if (key && incoming.value[key]?.id === p.id) dropIncoming(key)
+      if (!key) return
+      const failed = { id: p.id, got: p.got, of: p.of, via: p.via, failed: true, code: p.code, status: p.status, retrying: !!p.retrying, since: Date.now() }
+      incoming.value = { ...incoming.value, [key]: failed }
+      console.warn(`[messenger] a message did not arrive by ${p.via}: ${p.code}${p.status ? ` (${p.status})` : ''}${p.retrying ? ', the sender resends it by another way' : ''}`)
+      const still = () => incoming.value[key]?.id === p.id && incoming.value[key]?.failed && incoming.value[key]?.since === failed.since
+      if (p.retrying) {
+        setTimeout(() => {
+          if (!still()) return
+          incoming.value = { ...incoming.value, [key]: { ...failed, retrying: false, code: 'resend-timeout', status: undefined, since: Date.now() } }
+          console.warn('[messenger] the sender did not resend it')
+          setTimeout(() => { if (incoming.value[key]?.code === 'resend-timeout' && incoming.value[key]?.id === p.id) dropIncoming(key) }, FAILED_SHOW_MS)
+        }, RESEND_WAIT_MS)
+      } else setTimeout(() => { if (still()) dropIncoming(key) }, FAILED_SHOW_MS)
       return
     }
     if (!key) return
     const since = incoming.value[key]?.since || Date.now()
     if (p.done) {
       incomingThread.delete(p.id)
-      incoming.value = { ...incoming.value, [key]: { id: p.id, got: p.of, of: p.of, processing: true, since } }
+      incoming.value = { ...incoming.value, [key]: { id: p.id, got: p.of, of: p.of, via: p.via, processing: true, since } }
       setTimeout(() => {
         if (incoming.value[key]?.id !== p.id || !incoming.value[key]?.processing) return
         dropIncoming(key)
@@ -705,7 +725,8 @@ export const useThreadsStore = defineStore('threads', () => {
       }, PROCESSING_MS)
       return
     }
-    incoming.value = { ...incoming.value, [key]: { id: p.id, got: p.got, of: p.of, since } }
+    const prev = incoming.value[key]
+    incoming.value = { ...incoming.value, [key]: { id: p.id, got: p.got, of: p.of, via: p.via, since: prev?.failed ? Date.now() : since } }
   }
 
   /**

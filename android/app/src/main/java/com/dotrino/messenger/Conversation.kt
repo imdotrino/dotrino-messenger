@@ -99,8 +99,7 @@ class Conversation(
     /** Only how far a file got: its line, in place. */
     fun showProgress() { e.arriving[pk]?.let { arrivingText?.text = arrivingLabel(it) } }
 
-    private fun arrivingLabel(x: MessengerEngine.Arriving) =
-        if (x.processing) t("conv.processing") else t("conv.arriving", "pct" to (x.got * 100 / x.of).toString())
+    private fun arrivingLabel(x: MessengerEngine.Arriving) = arrivingText(x, long = true)
 
     /** Header, version notice and messages, not attached yet. */
     private suspend fun messages(): List<Pair<View, LinearLayout.LayoutParams>> {
@@ -174,13 +173,15 @@ class Conversation(
         val arriving = e.arriving[pk]
         arrivingText = null
         if (arriving != null) list.add(LinearLayout(a).apply {
-            gravity = Gravity.START; tag = if (arriving.processing) "msg-processing" else "msg-arriving"
+            gravity = Gravity.START; tag = if (arriving.processing) "msg-processing" else if (arriving.failed) (if (arriving.retrying) "msg-arriving-retry" else "msg-arriving-failed") else "msg-arriving"
             addView(LinearLayout(a).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 background = rounded(a.col(R.color.m_card), a.px(18), 0, 0)
                 setPadding(a.px(14), a.px(10), a.px(14), a.px(10))
-                addView(android.widget.ProgressBar(a, null, android.R.attr.progressBarStyleSmall).apply { isIndeterminate = true }, LinearLayout.LayoutParams(a.px(16), a.px(16)).apply { rightMargin = a.px(8) })
-                addView(a.label(arrivingLabel(arriving), 14f, a.col(R.color.m_muted)).apply { setTypeface(typeface, android.graphics.Typeface.ITALIC); arrivingText = this })
+                // A failure that is over says why without the spinner: nothing is coming any more.
+                val over = arriving.failed && !arriving.retrying
+                if (!over) addView(android.widget.ProgressBar(a, null, android.R.attr.progressBarStyleSmall).apply { isIndeterminate = true }, LinearLayout.LayoutParams(a.px(16), a.px(16)).apply { rightMargin = a.px(8) })
+                addView(a.label(arrivingLabel(arriving), 14f, a.col(if (over) R.color.m_text else R.color.m_muted)).apply { if (!over) setTypeface(typeface, android.graphics.Typeface.ITALIC); arrivingText = this })
             })
         }, top = 6)
         val scroll = ScrollView(a).apply { addView(list); isFillViewport = true }

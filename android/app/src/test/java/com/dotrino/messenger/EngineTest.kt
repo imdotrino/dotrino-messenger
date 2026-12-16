@@ -113,12 +113,12 @@ class EngineTest {
         }
     }
 
-    private class Person(net: Net, name: String, keys: SoftKeys = SoftKeys(), acta: JsonObject? = null, pinned: String = MessengerEngine.DOTRINO_ACCOUNT, media: java.io.File? = null, stallMs: Long = 300_000, quietMs: Long = MessengerEngine.QUIET_MS, processingMs: Long = MessengerEngine.PROCESSING_MS) {
+    private class Person(net: Net, name: String, keys: SoftKeys = SoftKeys(), acta: JsonObject? = null, pinned: String = MessengerEngine.DOTRINO_ACCOUNT, media: java.io.File? = null, stallMs: Long = 300_000, quietMs: Long = MessengerEngine.QUIET_MS, processingMs: Long = MessengerEngine.PROCESSING_MS, resendWaitMs: Long = 120_000, failedShowMs: Long = 600_000) {
         val phone = net.Phone(name, keys, acta)
         val kv: Kv = MemoryKv()
         val threads = MemoryThreads()
         val peers = PeerBook(PeerBook.MemoryStorage(), phone.profile)
-        val engine = MessengerEngine(phone, phone.profile, peers, threads, kv, "0.3.0", pinnedAccount = pinned, mediaDir = media, arrivingStallMs = stallMs, quietMs = quietMs, processingMs = processingMs).also { it.nickname = name; it.start() }
+        val engine = MessengerEngine(phone, phone.profile, peers, threads, kv, "0.3.0", pinnedAccount = pinned, mediaDir = media, arrivingStallMs = stallMs, quietMs = quietMs, processingMs = processingMs, resendWaitMs = resendWaitMs, failedShowMs = failedShowMs).also { it.nickname = name; it.start() }
         /** The contacts, without the fixed one (Dotrino). */
         suspend fun people() = engine.contacts().filterNot { engine.isPinned(it["publickey"]!!.jsonPrimitive.content) }
         val notices = CopyOnWriteArrayList<MessengerEngine.Notice>()
@@ -464,14 +464,34 @@ class EngineTest {
         assertEquals(0L, phone.engine.lastActivity(other))
     }
 
-    /** Lo que deja de recibir partes no se queda «recibiendo» para siempre: pasado el plazo sin avanzar, se quita. */
+    /** Lo que deja de recibir partes no se queda «recibiendo» para siempre: lo dice un rato, y se quita. */
     @Test fun whatStopsArrivingStopsShowingAsArriving() = runBlocking {
         val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
-        val phone = Person(net, "Tel", phoneKeys, recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa"), stallMs = 300)
+        val phone = Person(net, "Tel", phoneKeys, recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa"), stallMs = 300, failedShowMs = 300)
         val warns = CopyOnWriteArrayList<String>(); phone.engine.onWarn = { w, _ -> warns.add(w) }
         phone.phone.arriving.forEach { it(SealedSession.Arriving(null, pcKeys.publickey, pcKeys.encPub, "s1", 2, 3, false, false)) }
         until("it shows arriving") { phone.engine.arriving[pcKeys.publickey]?.got == 2 }
-        until("and after the stall it goes, said in the log") { phone.engine.arriving.isEmpty() && warns.any { it.contains("stopped arriving") } }
+        until("after the stall it says it stopped") { phone.engine.arriving[pcKeys.publickey]?.code == "mailbox-stalled" && warns.any { it.contains("stopped arriving") } }
+        until("and after a while it goes") { phone.engine.arriving.isEmpty() }
+    }
+
+    /**
+     * POR DÓNDE LLEGA Y POR QUÉ NO (dueño, 2026-12-16): un fallo se queda en el chat con su motivo; si
+     * quien lo mandó lo reenvía, espera, y el reenvío lo reemplaza; si no lo reenvía, lo dice.
+     */
+    @Test fun aFailureSaysWhyAndWaitsForTheResend() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val phone = Person(net, "Tel", phoneKeys, recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa"), resendWaitMs = 300)
+        val pk = pcKeys.publickey
+        fun fire(a: SealedSession.Arriving) = phone.phone.arriving.forEach { it(a) }
+        fire(SealedSession.Arriving(null, pk, pcKeys.encPub, "mb-1", 0, 10, via = "tunnel"))
+        until("it says by where") { phone.engine.arriving[pk]?.via == "tunnel" }
+        fire(SealedSession.Arriving(null, pk, pcKeys.encPub, "mb-1", 3, 10, failed = true, via = "tunnel", code = "mailbox-stalled", retrying = true))
+        until("the failure stays, waiting for the resend") { phone.engine.arriving[pk]?.let { it.failed && it.retrying && it.code == "mailbox-stalled" } == true }
+        fire(SealedSession.Arriving(null, pk, pcKeys.encPub, "mb-2", 1, 10, via = "mailbox"))
+        until("the resend replaces it") { phone.engine.arriving[pk]?.let { !it.failed && it.via == "mailbox" } == true }
+        fire(SealedSession.Arriving(null, pk, pcKeys.encPub, "mb-2", 1, 10, failed = true, via = "mailbox", code = "mailbox-fetch-failed", status = 503, retrying = true))
+        until("no resend in time: it says so") { phone.engine.arriving[pk]?.let { it.failed && !it.retrying && it.code == "resend-timeout" } == true }
     }
 
     /**

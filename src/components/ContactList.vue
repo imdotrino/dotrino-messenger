@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useContactsStore } from '../stores/contactsStore'
 import { useThreadsStore } from '../stores/threadsStore'
 import { t, locale } from '../i18n'
+import { arrivingText } from '../arriving.js'
 
 
 const contacts = useContactsStore()
@@ -57,7 +58,7 @@ const sections = computed(() => [
 ].filter(s => s.rows.length))
 
 /** Lo que está llegando, en la lista: «Recibiendo… N %» o «Abriendo un mensaje…». @param {{ got: number, of: number, processing?: boolean }} x */
-const comingText = (x) => x.processing ? t.value.list.processing : t.value.list.arriving.replace('{pct}', String(Math.floor(x.got * 100 / x.of)))
+const comingText = (x) => arrivingText(t.value, x, 'short')
 
 /** @param {number|null} val */
 const stars = (val) => {
@@ -101,7 +102,7 @@ const fmtTime = (ts) => {
             <span class="time">{{ fmtTime(d.lastTs) }}</span>
           </div>
           <div class="row2">
-            <span v-if="d.coming" class="snippet coming" data-testid="contact-arriving"><span class="spin" aria-hidden="true"></span>{{ comingText(d.coming) }}</span>
+            <span v-if="d.coming" class="snippet coming" data-testid="contact-arriving"><span v-if="!d.coming.failed || d.coming.retrying" class="spin" aria-hidden="true"></span>{{ comingText(d.coming) }}</span>
             <span v-else class="snippet">{{ d.lastText || s.empty }}</span>
             <span v-if="d.unread > 0" class="unread">{{ d.unread }}</span>
           </div>
@@ -131,7 +132,7 @@ const fmtTime = (ts) => {
           <span class="time">{{ fmtTime(c.lastTs) }}</span>
         </div>
         <div class="row2">
-          <span v-if="c.coming" class="snippet coming" data-testid="contact-arriving"><span class="spin" aria-hidden="true"></span>{{ comingText(c.coming) }}</span>
+          <span v-if="c.coming" class="snippet coming" data-testid="contact-arriving"><span v-if="!c.coming.failed || c.coming.retrying" class="spin" aria-hidden="true"></span>{{ comingText(c.coming) }}</span>
           <span class="snippet" v-else-if="c.lastText">{{ c.lastText }}</span>
           <span class="snippet muted" v-else>{{ t.list.noMessages }}</span>
           <span v-if="c.unread > 0" class="unread">{{ c.unread }}</span>

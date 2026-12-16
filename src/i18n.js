@@ -94,7 +94,6 @@ export const messages = {
       emptyAfter: 'para añadir uno.',
       rate: 'Calificar',
       noMessages: 'Sin mensajes',
-      arriving: 'Recibiendo… {pct} %',
       processing: 'Abriendo un mensaje…',
       chats: 'Chats de WhatsApp',
       ownDevices: 'Tus aparatos',
@@ -128,7 +127,6 @@ export const messages = {
       newMessages: 'Nuevos',
       loadingOlder: 'Cargando mensajes anteriores…',
       showMore: 'Mostrar más',
-      arriving: 'Recibiendo un archivo… {pct} %',
       processing: 'Abriendo el mensaje…',
       yesterday: 'Ayer',
       attach: 'Mandar un archivo',
@@ -180,6 +178,37 @@ export const messages = {
     },
 
     incoming: { newMessage: 'Mensaje nuevo' },
+    // La burbuja de lo que está llegando: por dónde, cómo va y por qué no llega (arriving.js).
+    transfer: {
+      via: {
+        socket: 'desde esta misma máquina',
+        webrtc: 'por conexión directa',
+        bluetooth: 'por Bluetooth',
+        lan: 'por la red local',
+        tunnel: 'por el túnel de quien lo manda',
+        mailbox: 'por el buzón de tu perfil',
+        proxy: 'por el servidor de Dotrino, en partes',
+        cdn: 'desde otro de tus aparatos'
+      },
+      coming: 'Recibiendo un archivo {via}… {pct} %',
+      comingShort: 'Recibiendo… {pct} %',
+      retrying: 'No bajó {via}: {why}. Te lo vuelve a mandar por otro camino…',
+      retryingShort: 'No bajó; te lo reenvía…',
+      failed: 'No llegó {via}: {why}.',
+      failedShort: 'No llegó un archivo',
+      why: {
+        'mailbox-stalled': 'se quedó sin recibir nada',
+        'mailbox-failed': 'no hubo conexión',
+        gone: 'ya no estaba (caducó)',
+        status: 'el servidor contestó con un error ({status})',
+        'mailbox-bad-content': 'llegó dañado',
+        'mailbox-bad-notice': 'el aviso venía incompleto',
+        'parts-incomplete': 'faltaron partes: se cortó a mitad',
+        'bad-part': 'una parte venía dañada',
+        'resend-timeout': 'quien lo mandó no lo reenvió en 2 min',
+        other: 'error {code}'
+      }
+    },
 
     // Qué está haciendo la app mientras se pone al día (al abrirla desde un aviso, o al volver la
     // conexión): sin esto no se ve nada hasta que llega el primer mensaje.
@@ -279,7 +308,6 @@ export const messages = {
       emptyAfter: 'to add one.',
       rate: 'Rate',
       noMessages: 'No messages',
-      arriving: 'Receiving… {pct}%',
       processing: 'Opening a message…',
       chats: 'WhatsApp chats',
       ownDevices: 'Your devices',
@@ -312,7 +340,6 @@ export const messages = {
       newMessages: 'New',
       loadingOlder: 'Loading earlier messages…',
       showMore: 'Show more',
-      arriving: 'Receiving a file… {pct}%',
       processing: 'Opening the message…',
       yesterday: 'Yesterday',
       attach: 'Send a file',
@@ -364,6 +391,36 @@ export const messages = {
     },
 
     incoming: { newMessage: 'New message' },
+    transfer: {
+      via: {
+        socket: 'from this same machine',
+        webrtc: 'over a direct connection',
+        bluetooth: 'over Bluetooth',
+        lan: 'over the local network',
+        tunnel: "through the sender's tunnel",
+        mailbox: "through your profile's mailbox",
+        proxy: 'through the Dotrino server, in parts',
+        cdn: 'from another of your devices'
+      },
+      coming: 'Receiving a file {via}… {pct}%',
+      comingShort: 'Receiving… {pct}%',
+      retrying: 'It did not download {via}: {why}. The sender is sending it again another way…',
+      retryingShort: 'Did not download; being resent…',
+      failed: 'It did not arrive {via}: {why}.',
+      failedShort: 'A file did not arrive',
+      why: {
+        'mailbox-stalled': 'nothing more was coming',
+        'mailbox-failed': 'there was no connection',
+        gone: 'it was no longer there (it expired)',
+        status: 'the server answered with an error ({status})',
+        'mailbox-bad-content': 'it arrived damaged',
+        'mailbox-bad-notice': 'the notice was incomplete',
+        'parts-incomplete': 'parts were missing: it was cut off',
+        'bad-part': 'a part was damaged',
+        'resend-timeout': 'the sender did not resend it within 2 min',
+        other: 'error {code}'
+      }
+    },
 
     sync: {
       connecting: 'Connecting…',

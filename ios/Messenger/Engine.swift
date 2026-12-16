@@ -91,7 +91,16 @@ actor MessengerEngine {
     /// `processing`: every part is here and the message is being opened and kept (seconds for a
     /// video); the bubble stays until it shows (dueño, 2026-12-10: «después de finalizar con la carga
     /// la carga desaparece y demora varios segundos en aparecer el mensaje, es inquietante»).
-    struct Arriving: Sendable, Equatable { let id: String; let got: Int; let of: Int; var processing = false; var since: Int64 = nowMs() }
+    /// BY WHERE IT COMES AND WHY IT DOES NOT ARRIVE (dueño, 2026-12-16: «una burbuja que explique qué
+    /// pasa con el archivo, por qué no llega o cómo va llegando»). `via` is the road the pillar saw; a
+    /// failure stays in the chat with its `code`; `retrying`: the sender resends it another way.
+    struct Arriving: Sendable, Equatable {
+        let id: String; let got: Int; let of: Int; var processing = false; var since: Int64 = nowMs()
+        var via = "proxy"; var failed = false; var code: String? = nil; var status: Int? = nil; var retrying = false
+    }
+    /// One being resent waits this for the resend; one that is over stays this long in the chat.
+    static let resendWaitSeconds: Double = 120
+    static let failedShowSeconds: Double = 10 * 60
     private(set) var arriving: [String: Arriving] = [:]
     private var arrivingThread: [String: String] = [:]
     var active: String?
@@ -181,14 +190,17 @@ actor MessengerEngine {
         if a.failed {
             noteDone(a.id)
             arrivingThread[a.id] = nil
-            if arriving[key]?.id == a.id { arriving[key] = nil; changed() }
+            arriving[key] = Arriving(id: a.id, got: a.got, of: a.of, via: a.via, failed: true, code: a.code ?? "failed", status: a.status, retrying: a.retrying)
+            print("[messenger] a message did not arrive by \(a.via): \(a.code ?? "?")\(a.status.map { " (\($0))" } ?? "")\(a.retrying ? ", the sender resends it another way" : "")")
+            changed()
+            forgetFailed(key: key, id: a.id, retrying: a.retrying)
             return
         }
         if a.done {
             guard !arrivingDone.contains(a.id) else { return }
             noteDone(a.id)
             arrivingThread[a.id] = nil
-            arriving[key] = Arriving(id: a.id, got: a.of, of: a.of, processing: true, since: arriving[key]?.since ?? nowMs())
+            arriving[key] = Arriving(id: a.id, got: a.of, of: a.of, processing: true, since: arriving[key]?.since ?? nowMs(), via: a.via)
             changed()
             let id = a.id
             Task { [weak self] in
@@ -199,7 +211,8 @@ actor MessengerEngine {
         }
         if arrivingDone.contains(a.id) { return }
         if let cur = arriving[key], cur.id == a.id, cur.got >= a.got { return }
-        arriving[key] = Arriving(id: a.id, got: a.got, of: a.of, since: arriving[key]?.since ?? nowMs())
+        let prev = arriving[key]
+        arriving[key] = Arriving(id: a.id, got: a.got, of: a.of, since: prev == nil || prev!.failed ? nowMs() : prev!.since, via: a.via)
         changed()
         // Lo que deja de recibir partes no se queda «recibiendo» para siempre: dotrino-native solo
         // caduca un mensaje a medias cuando llega OTRA parte.
@@ -227,7 +240,7 @@ actor MessengerEngine {
 
     /// The message that was «processing» in `pk`'s chat is there now: the bubble goes.
     private func landed(_ pk: String) {
-        guard arriving[pk]?.processing == true else { return }
+        guard arriving[pk]?.processing == true || arriving[pk]?.failed == true else { return }
         arriving[pk] = nil
         changed()
     }
@@ -247,11 +260,40 @@ actor MessengerEngine {
     }
 
     private func forgetIfStalled(key: String, id: String, got: Int) {
-        guard let cur = arriving[key], cur.id == id, cur.got == got else { return }
+        guard var cur = arriving[key], cur.id == id, cur.got == got, !cur.failed else { return }
         noteDone(id)
         arrivingThread[id] = nil
-        arriving[key] = nil
+        // It stays in the chat saying so, instead of vanishing.
+        cur.failed = true; cur.code = "mailbox-stalled"
+        arriving[key] = cur
         print("[messenger] a file stopped arriving at part \(got)")
+        changed()
+        forgetFailed(key: key, id: id, retrying: false)
+    }
+
+    /// A failure stays in the chat a while: one being resent waits for the resend and then says the
+    /// sender did not; one that is over stays a while (or until something else comes in that chat).
+    private func forgetFailed(key: String, id: String, retrying: Bool) {
+        Task { [weak self] in
+            if retrying {
+                try? await Task.sleep(nanoseconds: UInt64(MessengerEngine.resendWaitSeconds * 1_000_000_000))
+                guard let self, await self.resendTimedOut(key: key, id: id) else { return }
+            }
+            try? await Task.sleep(nanoseconds: UInt64(MessengerEngine.failedShowSeconds * 1_000_000_000))
+            await self?.dropFailed(key: key, id: id)
+        }
+    }
+    private func resendTimedOut(key: String, id: String) -> Bool {
+        guard var cur = arriving[key], cur.id == id, cur.failed, cur.retrying else { return false }
+        cur.retrying = false; cur.code = "resend-timeout"; cur.status = nil
+        arriving[key] = cur
+        print("[messenger] the sender did not resend it")
+        changed()
+        return true
+    }
+    private func dropFailed(key: String, id: String) {
+        guard let cur = arriving[key], cur.id == id, cur.failed, !cur.retrying else { return }
+        arriving[key] = nil
         changed()
     }
 

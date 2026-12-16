@@ -434,7 +434,7 @@ class MainActivity : Activity() {
                 if (coming != null) add(LinearLayout(this@MainActivity).apply {
                     gravity = Gravity.CENTER_VERTICAL; tag = "contact-arriving"
                     addView(android.widget.ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleSmall).apply { isIndeterminate = true }, LinearLayout.LayoutParams(px(14), px(14)).apply { rightMargin = px(6) })
-                    addView(label(if (coming.processing) t("list.processing") else t("list.arriving", "pct" to (coming.got * 100 / coming.of).toString()), 14f, col(R.color.m_accent), bold = true).apply { isSingleLine = true })
+                    addView(label(arrivingText(coming, long = false), 14f, col(R.color.m_accent), bold = true).apply { isSingleLine = true })
                 })
                 else add(label(last?.let { l -> str(l, "text").ifEmpty { (l["media"] as? JsonObject)?.let { "📎 " + str(it, "name") } ?: "" } } ?: if (own) t("list.ownDevice") else t("list.noMessages"), 14f, col(R.color.m_muted)).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END })
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))

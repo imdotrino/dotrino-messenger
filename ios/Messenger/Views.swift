@@ -215,8 +215,8 @@ struct ContactsView: View {
                 // Something on its way says so in the list, not just a time that moved.
                 if let a = m.arriving[c.id] {
                     HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
-                        Text(a.processing ? t("list.processing") : t("list.arriving", ["pct": "\(a.got * 100 / a.of)"])).font(.subheadline.bold()).foregroundColor(Palette.accent).lineLimit(1)
+                        if !a.failed || a.retrying { ProgressView().controlSize(.mini) }
+                        Text(arrivingText(a, long: false)).font(.subheadline.bold()).foregroundColor(Palette.accent).lineLimit(1)
                     }.accessibilityIdentifier("contact-arriving")
                 } else {
                     Text(c.last ?? (c.own ? t("list.ownDevice") : t("list.noMessages"))).font(.subheadline).foregroundColor(Palette.muted).lineLimit(1)
@@ -307,10 +307,12 @@ struct ConversationView: View {
                         }
                         // A file on its way in parts: at the end, until it is whole.
                         if let a = m.arriving[pk] {
+                            // A failure that is over says why without the spinner: nothing is coming any more.
+                            let over = a.failed && !a.retrying
                             HStack(spacing: 8) {
-                                ProgressView().controlSize(.small)
-                                Text(a.processing ? t("conv.processing") : t("conv.arriving", ["pct": "\(a.got * 100 / a.of)"]))
-                                    .italic().foregroundColor(Palette.muted)
+                                if !over { ProgressView().controlSize(.small) }
+                                Text(arrivingText(a, long: true))
+                                    .italic(!over).foregroundColor(over ? Palette.text : Palette.muted)
                             }
                                 .padding(.horizontal, 14).padding(.vertical, 10)
                                 .background(RoundedRectangle(cornerRadius: 18).fill(Palette.card))
