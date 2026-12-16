@@ -682,7 +682,7 @@ export const useThreadsStore = defineStore('threads', () => {
   const incomingThread = new Map()
   /**
    * @param {string} fromToken
-   * @param {{ id: string, got: number, of: number, done?: boolean, failed?: boolean }} p
+   * @param {import('@dotrino/proxy-client').IncomingProgress} p
    * @param {any} meta
    */
   const handleIncomingProgress = async (fromToken, p, meta = {}) => {
