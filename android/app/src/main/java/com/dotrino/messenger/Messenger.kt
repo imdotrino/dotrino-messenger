@@ -82,6 +82,9 @@ object Messenger {
         val id = identity(ctx)
         val p = try { id.profile(account) } catch (e: Profile.ProfileError) { throw BootError(e.message ?: e.code, e.code) }
         val s = SealedSession(PROXIES, p, "messenger")
+        // THE ACCOUNT'S CDN ON DISK (dueño, 2026-12-15): what arrives here also for my other devices
+        // stays 7 days after closing the app, per profile, and they get it when they ask.
+        s.keepCdnIn(java.io.File(ctx.filesDir, "cdn/" + (p.pid ?: "default").lowercase().replace(Regex("[^a-z0-9-]"), "-")))
         val bt = bluetooth ?: BluetoothDirect(ctx).also { bluetooth = it }
         s.useDirect(DirectLadder(WebRtcDirect(ctx).apply { onWarn = { w, e -> android.util.Log.w("messenger", "webrtc: $w", e) } }, bt))
         s.onWarn = { w, e -> android.util.Log.w("messenger", w, e) }
