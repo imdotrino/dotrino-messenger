@@ -83,7 +83,35 @@ class PushService : FirebaseMessagingService() {
             catch (e: Exception) { android.util.Log.w("messenger", "ring: could not fetch the queue", e); null }
         if (got == true) return
         if (got == false) { android.util.Log.i("messenger", "ring: the queue settled with nothing for the messenger — no notice"); return }
+        // A FILE STILL COMING DOWN (dueño, 2026-12-15: «no tengo ningún indicio de esa notificación»):
+        // the notice says who is sending it. If Android stops the app now, the proxy keeps the message
+        // until it is acknowledged (websocket-proxy ≥ 1.16.0) and opening the app brings it again.
+        val coming = Messenger.engine?.arriving?.keys?.firstOrNull()
+        if (coming != null) return arrivingNotice(target, coming)
         emptyNotice(target)
+    }
+
+    /** «<who> is sending you a file»: tapping it opens that chat, where it keeps coming down. */
+    private fun arrivingNotice(target: com.dotrino.sdk.PhoneProfiles.Entry?, pk: String) {
+        val e = Messenger.engine ?: return emptyNotice(target)
+        val name = try { kotlinx.coroutines.runBlocking { e.contacts() } } catch (_: Exception) { emptyList() }
+            .firstOrNull { (it["publickey"] as? kotlinx.serialization.json.JsonPrimitive)?.content == pk }
+            ?.let { (it["nickname"] as? kotlinx.serialization.json.JsonPrimitive)?.content }
+            ?.takeIf { it.isNotBlank() } ?: e.chatTitle(pk).ifBlank { return emptyNotice(target) }
+        val id = pk.hashCode()
+        Messenger.profile?.pid?.let { com.dotrino.sdk.WaitingAccounts(this).set(it, true) }
+        val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(Notify.EXTRA_CONTACT, pk)
+        Messenger.profile?.pid?.let { intent.putExtra(Notify.EXTRA_ACCOUNT, it) }
+        val open = PendingIntent.getActivity(this, id, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        Notify(this)
+        runCatching {
+            getSystemService(NotificationManager::class.java).notify(id, Notification.Builder(this, Notify.CHANNEL)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle(t("native.pushArriving", "name" to name)).setContentText(t("native.pushArrivingBody"))
+                .setSubText(Messenger.otherAccount)
+                .setAutoCancel(true).setContentIntent(open).build())
+        }.onSuccess { com.dotrino.sdk.DotrinoRing.play(this) }
     }
 
     /** «You have new messages», without who or what: one per account, and tapping it opens that account. */

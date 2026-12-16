@@ -222,6 +222,8 @@ export const messages = {
       requests: 'Solicitudes',
       pushTitle: 'Tienes mensajes nuevos',
       pushBody: 'Abre el messenger para leerlos.',
+      pushArriving: '{name} te está enviando un archivo',
+      pushArrivingBody: 'Abre el messenger para terminar de recibirlo.',
     },
   },
 
@@ -400,6 +402,8 @@ export const messages = {
       requests: 'Requests',
       pushTitle: 'You have new messages',
       pushBody: 'Open the messenger to read them.',
+      pushArriving: '{name} is sending you a file',
+      pushArrivingBody: 'Open the messenger to finish receiving it.',
     },
   },
 }

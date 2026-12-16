@@ -139,7 +139,9 @@
   "native.sealFailed": "No se pudo cifrar el mensaje para esta persona: {reason}",
   "native.requests": "Solicitudes",
   "native.pushTitle": "Tienes mensajes nuevos",
-  "native.pushBody": "Abre el messenger para leerlos."
+  "native.pushBody": "Abre el messenger para leerlos.",
+  "native.pushArriving": "{name} te está enviando un archivo",
+  "native.pushArrivingBody": "Abre el messenger para terminar de recibirlo."
  },
  "en": {
   "boot.loading": "Loading…",
@@ -281,6 +283,8 @@
   "native.sealFailed": "The message could not be encrypted for this person: {reason}",
   "native.requests": "Requests",
   "native.pushTitle": "You have new messages",
-  "native.pushBody": "Open the messenger to read them."
+  "native.pushBody": "Open the messenger to read them.",
+  "native.pushArriving": "{name} is sending you a file",
+  "native.pushArrivingBody": "Open the messenger to finish receiving it."
  }
 }
