@@ -11,7 +11,7 @@ import { getReputation } from '../services/reputation'
 import { sanitizeMessage, sanitizeNickname } from '../utils/sanitize'
 import { key as accountKey } from '../services/account'
 import { checkPeer } from '../services/compat'
-import { readFile, validIncomingFile, toBase64 } from '../utils/file'
+import { readFile, validIncomingFile, toBase64, fromBase64 } from '../utils/file'
 import { asError } from '../utils/errors'
 import { chatKey, splitKey, readChat } from '../utils/chat'
 
@@ -344,7 +344,7 @@ export const useThreadsStore = defineStore('threads', () => {
       localStorage.setItem(ACTIVE_KEY, pubkey)
       if (!ownOf(pubkey)) sendHelloTo(pubkey)
       markThreadRead(pubkey).catch(() => {})
-      loadFiles(pubkey).catch(() => {})
+      loadFiles(pubkey).then(() => askMissingFiles(pubkey)).catch((e) => console.warn('[messenger] asking for missing files:', asError(e).message))
     } else {
       localStorage.removeItem(ACTIVE_KEY)
     }
@@ -449,6 +449,80 @@ export const useThreadsStore = defineStore('threads', () => {
     if (!e?.file?.of || f.of) return
     await saveFile(pubkey, id, f)
     await updateEntry(pubkey, id, { file: fileMeta(f) })
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // LO QUE NO ESTÁ SE PIDE (dueño, 2026-12-18: «¿por qué no intenta descargar?»). El historial va
+  // entre los aparatos de la cuenta por el respaldo de la bóveda, y el respaldo no lleva los bytes:
+  // un video que llegó al teléfono era aquí un mensaje con «no está en este aparato» y nada más; el
+  // CDN de la cuenta guarda hasta 512 KB, así que un video tampoco está ahí. Ahora el chat abierto
+  // pide, por el id del mensaje, a mis otros aparatos (el agente de la PC entre ellos) y, si es el
+  // chat de un contacto, a ese contacto: quien tiene los bytes los da (FILE_GIVE) y entran en el
+  // mensaje que los esperaba. Una vez cada FILE_ASK_AGAIN_MS por archivo.
+  const FILE_ASK_SHOW_MS = 60_000
+  const FILE_ASK_AGAIN_MS = 5 * 60_000
+  /** @type {Map<string, number>} id → cuándo se pidió */
+  const fileAskedAt = new Map()
+  /** Los que se están pidiendo ahora: el chat dice «pidiéndolo» en vez de «no está». */
+  const askingFiles = ref(/** @type {Record<string, true>} */ ({}))
+
+  /** @param {any} e */
+  const wantsFile = (e) => !!e?.file && (!!e.file.of || !files.value[e.id])
+
+  /** @param {string} pubkey */
+  const askMissingFiles = async (pubkey) => {
+    const now = Date.now()
+    const ids = (threads.value[pubkey] || []).filter(wantsFile).map(e => e.id)
+      .filter(id => !(now - (fileAskedAt.get(id) || 0) < FILE_ASK_AGAIN_MS))
+    if (!ids.length) return
+    const toContact = !ownOf(pubkey) && !splitKey(pubkey).chatId
+    for (const id of ids) {
+      fileAskedAt.set(id, now)
+      askingFiles.value = { ...askingFiles.value, [id]: true }
+      setTimeout(() => { const { [id]: _, ...rest } = askingFiles.value; askingFiles.value = rest }, FILE_ASK_SHOW_MS)
+      const ask = { type: 'FILE_ASK', id }
+      for (const d of ownDevices.value) {
+        friends.sendOwn(d.pub, ask, { quiet: true }).catch((e) => console.warn('[messenger] file ask to', d.label || d.pub.slice(0, 8), asError(e).message))
+      }
+      if (toContact) sendToContact(pubkey, ask, { quiet: true }).catch((e) => console.warn('[messenger] file ask to the contact:', asError(e).message))
+    }
+  }
+
+  /**
+   * Alguien pide el archivo del mensaje `id`: si está en uno de los chats `pks` y entero en este
+   * aparato, vuelve con `reply`.
+   * @param {unknown} id @param {string[]} pks @param {(p: object) => Promise<unknown>} reply
+   */
+  const giveFile = async (id, pks, reply) => {
+    if (typeof id !== 'string' || !id || id.length > 64) return
+    const pk = pks.find(p => (threads.value[p] || []).some(e => e.id === id))
+    if (!pk) return
+    const entry = (threads.value[pk] || []).find(e => e.id === id)
+    if (!entry?.file || entry.file.of) return
+    await loadFiles(pk)
+    const uri = files.value[id]
+    if (!uri) return
+    const data = fromBase64(uri.slice(uri.indexOf(',') + 1))
+    if (!data) return
+    try { await reply({ type: 'FILE_GIVE', id, file: { name: entry.file.name, mime: entry.file.mime, size: data.length, data, w: entry.file.w || 0, h: entry.file.h || 0 } }) }
+    catch (e) { console.warn('[messenger] could not give the file', id, asError(e).message) }
+  }
+
+  /**
+   * El archivo de un mensaje que lo esperaba: solo en uno de los chats `pks`, solo si aquí falta.
+   * @param {any} payload @param {string[]} pks
+   */
+  const takeFile = async (payload, pks) => {
+    const id = payload?.id
+    if (typeof id !== 'string') return
+    const f = validIncomingFile(payload.file)
+    if (!f || f.of) return
+    for (const pk of pks) await loadFiles(pk).catch(() => {})
+    const pk = pks.find(p => (threads.value[p] || []).some(e => e.id === id && wantsFile(e)))
+    if (!pk) return
+    await saveFile(pk, id, f)
+    await updateEntry(pk, id, { file: fileMeta(f) })
+    const { [id]: _, ...rest } = askingFiles.value; askingFiles.value = rest
   }
 
   /**
@@ -647,6 +721,10 @@ export const useThreadsStore = defineStore('threads', () => {
       }
       if (payload.type === 'DM_ACK') return handleAck(payload)
       if (payload.type === 'DM_COPY') return handleCopy(payload)
+      // Un aparato mío pide un archivo que no tiene: de cualquier chat mío.
+      const own = who.own
+      if (payload.type === 'FILE_ASK') return giveFile(payload.id, Object.keys(threads.value), (p) => friends.sendOwn(own.pub, p, { quiet: true }))
+      if (payload.type === 'FILE_GIVE') return takeFile(payload, Object.keys(threads.value))
       return
     }
     // From here on, only contacts. A stranger's message goes nowhere — not to a chat,
@@ -656,6 +734,9 @@ export const useThreadsStore = defineStore('threads', () => {
       case 'HELLO':        return handleHello(fromToken, /** @type {Who & { contact: Peer }} */ (who), payload)
       case 'DM':           return handleDM(fromToken, who.contact, payload, meta)
       case 'DM_ACK':       return handleAck(payload)
+      // Un contacto pide solo lo que está en SU chat, y lo que da va solo ahí.
+      case 'FILE_ASK':     { const pk = who.contact.publickey; return giveFile(payload.id, [pk], (p) => sendToContact(pk, p, { quiet: true })) }
+      case 'FILE_GIVE':    return takeFile(payload, [who.contact.publickey])
       case 'RATING_QUERY': return handleRatingQuery(who.contact, payload)
       case 'RATING_REPLY': return handleRatingReply(payload)
     }
@@ -1080,6 +1161,7 @@ export const useThreadsStore = defineStore('threads', () => {
     document.addEventListener('visibilitychange', () => {
       const pk = activePubkey.value
       if (document.visibilityState !== 'visible' || !pk) return
+      askMissingFiles(pk).catch((e) => console.warn('[messenger] asking for missing files:', asError(e).message))
       const first = firstUnreadOf(threads.value[pk])
       if (!first) return
       firstUnreadId.value = first
@@ -1090,7 +1172,7 @@ export const useThreadsStore = defineStore('threads', () => {
   return {
     threads, unreadTotal, activePubkey, activeThread, firstUnreadId, activeContact, outbox, lastIncomingDM, peerCompat,
     ownDevices, ownThreads, chatThreads, ownOf, refreshOwnDevices,
-    files, readingFiles, loadFiles, loadOlder, hasOlder, routeOf, forgetToken,
+    files, readingFiles, askingFiles, askMissingFiles, loadFiles, loadOlder, hasOlder, routeOf, forgetToken,
     setActive, sendDM, sendFile, flushOutbox, markThreadRead,
     handleIncoming, incoming, lastActivity, handleIncomingProgress, alreadyHave, sendHelloTo, sendContactRequest,
     askRatingsAbout, load,

@@ -389,7 +389,9 @@ struct ConversationView: View {
         VStack(alignment: .trailing, spacing: 4) {
             mediaContent(md, mine: mine)
             // INCOMPLETE, or not on this device: said, not a name that does nothing on a tap.
-            if let of = md.of {
+            if md.asking, md.url == nil {
+                Text(t("conv.fileAsking")).font(.footnote.bold()).foregroundColor(mine ? .white : Palette.text).accessibilityIdentifier("msg-file-asking")
+            } else if let of = md.of {
                 Text(t("conv.fileIncomplete", ["got": Self.bytes(md.size), "of": Self.bytes(of)]))
                     .font(.footnote.bold()).foregroundColor(mine ? .white : Palette.text).accessibilityIdentifier("msg-file-incomplete")
             } else if md.url == nil {

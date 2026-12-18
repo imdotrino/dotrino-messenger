@@ -362,8 +362,14 @@ class Conversation(
             orientation = LinearLayout.VERTICAL
             addView(content(null, name, mime, mine))
             val size = (media["size"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0
-            val why = if (of != null) t("conv.fileIncomplete", "got" to humanSize(size), "of" to humanSize(of)) else t("conv.fileMissing")
-            addView(a.label(why, 12.5f, if (mine) 0xE6FFFFFF.toInt() else a.col(R.color.m_text), bold = true).apply { tag = if (of != null) "msg-file-incomplete" else "msg-file-missing" })
+            // Asked for a moment ago to my other devices and to whoever sent it ([MessengerEngine.askMissingFiles]).
+            val asking = e.askingFile(id)
+            val why = when {
+                asking -> t("conv.fileAsking")
+                of != null -> t("conv.fileIncomplete", "got" to humanSize(size), "of" to humanSize(of))
+                else -> t("conv.fileMissing")
+            }
+            addView(a.label(why, 12.5f, if (mine) 0xE6FFFFFF.toInt() else a.col(R.color.m_text), bold = true).apply { tag = if (asking) "msg-file-asking" else if (of != null) "msg-file-incomplete" else "msg-file-missing" })
         }
         // Every file has its actions under it: share it with another app, or keep a copy in Downloads.
         return LinearLayout(a).apply {

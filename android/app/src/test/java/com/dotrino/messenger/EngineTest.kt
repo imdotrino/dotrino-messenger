@@ -215,6 +215,56 @@ class EngineTest {
         until("and it is acknowledged") { pc.phone.got.contains("DM_ACK") }
     }
 
+    /** «¿Por qué no intenta descargar?» (dueño, 2026-12-18): the open chat asks my other devices, and the one that has it gives it. */
+    @Test fun aFileThatIsNotHereIsAskedForAndMyOtherDeviceGivesIt() = runBlocking {
+        val net = Net(); val tabKeys = SoftKeys(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val record = recordOf(tabKeys to "Tablet", phoneKeys to "Teléfono", pcKeys to "PC de casa")
+        val tab = Person(net, "Tab", tabKeys, record, media = java.nio.file.Files.createTempDirectory("tab").toFile())
+        val phone = Person(net, "Tel", phoneKeys, record, media = java.nio.file.Files.createTempDirectory("tel").toFile())
+        val pc = Person(net, "PC", pcKeys, record)
+        val clip = ByteArray(5000) { (it % 241).toByte() }
+        // The PC sent the video to the phone only (the tablet was off); the backup brought the tablet the message without it.
+        pc.engine.friends.sendOwn(phone.pubkey, kotlinx.serialization.json.buildJsonObject {
+            put("type", "DM"); put("mid", "m-7"); put("text", "Vista previa 47"); put("ts", 5L)
+            put("file", kotlinx.serialization.json.buildJsonObject { put("name", "m47.mp4"); put("mime", "video/mp4"); put("data", java.util.Base64.getEncoder().encodeToString(clip)) })
+        })
+        until("the phone has it") { phone.engine.mediaFile("m-7") != null }
+        tab.threads.put(pc.pubkey, kotlinx.serialization.json.buildJsonObject {
+            put("id", "m-7"); put("dir", "in"); put("text", "Vista previa 47"); put("ts", 5L)
+            put("media", kotlinx.serialization.json.buildJsonObject { put("name", "m47.mp4"); put("mime", "video/mp4"); put("size", 5000) })
+        })
+        assertNull(tab.engine.mediaFile("m-7"))
+        tab.engine.active = pc.pubkey
+        until("it is being asked for") { tab.engine.askingFile("m-7") || tab.engine.mediaFile("m-7") != null }
+        until("the phone gives it and it lands in the message that was waiting") { tab.engine.mediaFile("m-7") != null }
+        assertTrue(tab.engine.mediaFile("m-7")!!.readBytes().contentEquals(clip))
+        assertFalse("no longer «asking»", tab.engine.askingFile("m-7"))
+        assertEquals("still one entry", 1, tab.engine.thread(pc.pubkey).size)
+    }
+
+    /** A contact asks only for what is in its own chat: another chat's file is not given. */
+    @Test fun aContactIsNotGivenAFileFromAnotherChat() = runBlocking {
+        val net = Net(); val tabKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val record = recordOf(tabKeys to "Tablet", pcKeys to "PC de casa")
+        val tab = Person(net, "Tab", tabKeys, record, media = java.nio.file.Files.createTempDirectory("tab").toFile()); val pc = Person(net, "PC", pcKeys, record)
+        val ana = Person(net, "Ana")
+        until("ana has a code") { ana.engine.pairingCode != null }
+        tab.engine.friends.requestByCode(ana.engine.pairingCode!!, "Ana")
+        until("ana gets the request") { ana.engine.requests().any { it.dir == "in" } }
+        ana.engine.acceptRequest(ana.engine.requests().first { it.dir == "in" }.pubkey)
+        until("they are contacts") { ana.people().isNotEmpty() && tab.people().isNotEmpty() }
+        pc.engine.friends.sendOwn(tab.pubkey, kotlinx.serialization.json.buildJsonObject {
+            put("type", "DM"); put("mid", "secret"); put("text", "privado"); put("ts", 5L)
+            put("file", kotlinx.serialization.json.buildJsonObject { put("name", "a.pdf"); put("mime", "application/pdf"); put("data", java.util.Base64.getEncoder().encodeToString(ByteArray(10) { 1 })) })
+        })
+        until("the tablet has it") { tab.engine.mediaFile("secret") != null }
+        val tabAccount = ana.people().single()["publickey"]!!.jsonPrimitive.content
+        ana.engine.friends.send(tabAccount, kotlinx.serialization.json.buildJsonObject { put("type", "FILE_ASK"); put("id", "secret") })
+        until("the tablet got the ask") { tab.phone.got.contains("FILE_ASK") }
+        kotlinx.coroutines.delay(1500)
+        assertFalse("nothing given to the contact", ana.phone.got.contains("FILE_GIVE"))
+    }
+
     @Test fun anAnswerSaysWhichMessageItAnswersAndWhereThatOneCameFrom() = runBlocking {
         val net = Net(); val tabKeys = SoftKeys(); val pcKeys = SoftKeys()
         val record = recordOf(tabKeys to "Tablet", pcKeys to "PC de casa")

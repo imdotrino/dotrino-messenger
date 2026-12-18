@@ -183,6 +183,30 @@ final class EngineTests: XCTestCase {
     }
 
     /// El «archivo fantasma» (dueño, 2026-12-13): lo que se reenvía y ya está aquí no se baja otra vez, y se acusa.
+    /// «¿Por qué no intenta descargar?» (dueño, 2026-12-18): the open chat asks my other devices, and the one that has it gives it.
+    func testAFileThatIsNotHereIsAskedForAndMyOtherDeviceGivesIt() async throws {
+        let net = Net(), tabKeys = SoftKeys(), phoneKeys = SoftKeys(), pcKeys = SoftKeys()
+        let record = recordOf((tabKeys, "Tablet"), (phoneKeys, "Teléfono"), (pcKeys, "PC de casa"))
+        let dir = { FileManager.default.temporaryDirectory.appendingPathComponent("media-" + UUID().uuidString) }
+        let tab = await Person(net, "Tab", keys: tabKeys, acta: record, media: dir())
+        let phone = await Person(net, "Tel", keys: phoneKeys, acta: record, media: dir())
+        let pc = await Person(net, "PC", keys: pcKeys, acta: record)
+        let clip = Data((0..<5000).map { UInt8($0 % 241) })
+        // The PC sent it to the phone only (the tablet was off); the backup brought the tablet the message without it.
+        try await pc.engine.friends.sendOwn(phone.pubkey, ["type": "DM", "mid": "m-7", "text": "Vista previa 47", "ts": 5,
+                                                          "file": ["name": "m47.mp4", "mime": "video/mp4", "data": .string(clip.base64EncodedString())]])
+        await until("the phone has it") { phone.engine.mediaFile("m-7", name: "m47.mp4") != nil }
+        tab.threads.put(pc.pubkey, ["id": "m-7", "dir": "in", "text": "Vista previa 47", "ts": 5, "media": ["name": "m47.mp4", "mime": "video/mp4", "size": 5000]])
+        XCTAssertNil(tab.engine.mediaFile("m-7", name: "m47.mp4"))
+        await tab.engine.setActive(pc.pubkey)
+        await until("the phone gives it and it lands in the message that was waiting") { tab.engine.mediaFile("m-7", name: "m47.mp4") != nil }
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(tab.engine.mediaFile("m-7", name: "m47.mp4"))), clip)
+        let asking = await tab.engine.askingFiles()
+        XCTAssertFalse(asking.contains("m-7"), "no longer «asking»")
+        let n = await tab.engine.thread(pc.pubkey).count
+        XCTAssertEqual(n, 1, "still one entry")
+    }
+
     func testWhatIsAlreadyHereIsNotDownloadedAgain() async throws {
         let net = Net(), phoneKeys = SoftKeys(), pcKeys = SoftKeys()
         let record = recordOf((phoneKeys, "Teléfono"), (pcKeys, "PC de casa"))

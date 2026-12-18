@@ -440,6 +440,9 @@ const grouped = computed(() => {
                     <span v-if="item.file.of" class="file-warn" data-testid="msg-file-incomplete">
                       {{ t.conv.fileIncomplete.replace('{got}', humanSize(item.file.size || 0)).replace('{of}', humanSize(item.file.of)) }}
                     </span>
+                    <span v-else-if="!threads.files[item.id] && threads.askingFiles[item.id]" class="file-warn" data-testid="msg-file-asking">
+                      {{ t.conv.fileAsking }}
+                    </span>
                     <span v-else-if="!threads.files[item.id] && threads.readingFiles !== threads.activePubkey" class="file-warn" data-testid="msg-file-missing">
                       {{ t.conv.fileMissing }}
                     </span>

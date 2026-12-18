@@ -323,6 +323,45 @@ test('una foto para alguien desconectado le llega al volver', async () => {
  * CUALQUIER ARCHIVO, no solo fotos: llega con su nombre y se descarga con los mismos bytes.
  * Y la conversación dice por dónde va el contacto y con qué tope.
  */
+test('un archivo que falta en este aparato se pide y llega de quien lo tiene', async () => {
+  test.setTimeout(180_000)
+  const browser = await chromium.launch()
+  const ana = await enter(browser, `Ana${runTag}Q`)
+  const beto = await enter(browser, `Beto${runTag}Q`)
+  try {
+    const anaCode = await codeOf(ana)
+    await beto.page.getByTestId('add-contact').click()
+    await beto.page.getByTestId('code-input').fill(anaCode)
+    await beto.page.getByTestId('send-hello').click()
+    await acceptRequest(ana)
+    await openConversation(ana)
+    await openConversation(beto)
+
+    const bytes = Buffer.from(Array.from({ length: 200_000 }, (_, i) => (i * 7) % 256))
+    await beto.page.getByTestId('file-input').setInputFiles({ name: 'acta.pdf', mimeType: 'application/pdf', buffer: bytes })
+    const fileCard = ana.page.getByTestId('msg-in').getByTestId('msg-file')
+    await expect(fileCard.getByTestId('msg-file-name')).toHaveText('acta.pdf', { timeout: WAIT })
+
+    // El historial llegó (por el respaldo, de otro aparato) pero los bytes no: se quitan de este y se pide.
+    await ana.page.evaluate(() => {
+      const threads = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('threads')
+      const pk = threads.activePubkey
+      const e = threads.threads[pk].find(x => x.file?.name === 'acta.pdf')
+      const { [e.id]: _, ...rest } = threads.files
+      threads.files = rest
+      return threads.askMissingFiles(pk)
+    })
+    await expect(fileCard.getByTestId('msg-file-asking')).toBeVisible()
+    await expect(fileCard.getByTestId('msg-file-asking'), 'llega de Beto, que lo tiene').toBeHidden({ timeout: WAIT })
+    await expect(fileCard.getByTestId('msg-file-missing')).toBeHidden()
+    const [download] = await Promise.all([ana.page.waitForEvent('download'), fileCard.getByTestId('msg-file-download').click()])
+    const fs2 = await import('node:fs')
+    expect(Buffer.compare(fs2.readFileSync(await download.path()), bytes), 'los mismos bytes').toBe(0)
+  } finally {
+    await browser.close()
+  }
+})
+
 test('un archivo que no es foto llega con su nombre y se descarga igual', async () => {
   test.setTimeout(180_000)
   const browser = await chromium.launch()

@@ -140,7 +140,8 @@ export const messages = {
       shareFailed: 'No se pudo compartir el archivo',
       saved: 'Guardado en Descargas',
       saveFailed: 'No se pudo guardar el archivo',
-      fileMissing: 'Este archivo no está en este aparato',
+      fileMissing: 'Este archivo no está en este aparato y ningún aparato encendido lo dio. Se vuelve a pedir al abrir el chat.',
+      fileAsking: 'Este archivo no está en este aparato: pidiéndolo a tus otros aparatos y a quien lo mandó…',
       fileIncomplete: 'Incompleto: llegaron {got} de {of}. No se puede abrir.',
       fileError: 'No se pudo mandar el archivo. Inténtalo de nuevo.',
       waits: {
@@ -356,7 +357,8 @@ export const messages = {
       shareFailed: 'Could not share the file',
       saved: 'Saved to Downloads',
       saveFailed: 'Could not save the file',
-      fileMissing: 'This file is not on this device',
+      fileMissing: 'This file is not on this device and no device that is on gave it. It is asked for again when you open the chat.',
+      fileAsking: 'This file is not on this device: asking your other devices and whoever sent it…',
       fileIncomplete: 'Incomplete: {got} of {of} arrived. It cannot be opened.',
       fileError: 'The file could not be sent. Try again.',
       waits: {

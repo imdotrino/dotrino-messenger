@@ -21,6 +21,18 @@ export const toBase64 = (bytes) => {
   return btoa(s)
 }
 
+/**
+ * @param {string} b64 base64 estándar
+ * @returns {Uint8Array | null} null si no es base64
+ */
+export const fromBase64 = (b64) => {
+  let bin
+  try { bin = atob(b64) } catch { return null }
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out
+}
+
 /** Lo que se pinta dentro del chat: mapa de bits. Nada de SVG, que es un documento con scripts. */
 export const INLINE_IMAGE = /^image\/(png|jpeg|gif|webp|avif|bmp)$/
 
@@ -123,7 +135,9 @@ export async function readFile (file) {
  */
 export function validIncomingFile (raw) {
   if (!raw || typeof raw !== 'object') return null
-  const f = /** @type {{ data?: unknown, mime?: unknown, name?: unknown, size?: unknown, w?: unknown, h?: unknown }} */ (raw)
+  const f = /** @type {{ data?: unknown, mime?: unknown, name?: unknown, size?: unknown, w?: unknown, h?: unknown }} */ ({ ...raw })
+  // Las apps nativas mandan los bytes en base64 (su transporte habla JSON): se aceptan igual.
+  if (typeof f.data === 'string') f.data = fromBase64(f.data)
   if (!(f.data instanceof Uint8Array) || f.data.length === 0) return null
   const mime = typeof f.mime === 'string' && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(f.mime) ? f.mime.toLowerCase() : 'application/octet-stream'
   // ARCHIVO INCOMPLETO (dueño, 2026-12-18: «llegan archivos que no se abren, si están incompletos

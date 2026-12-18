@@ -65,6 +65,15 @@ class MessengerEngine(
 ) {
     companion object {
         const val PROTOCOL = 2
+        /** Asking another device for the file of a message (`{ type, id }`) and its answer (`{ type, id, file }`). */
+        const val FILE_ASK = "FILE_ASK"
+        const val FILE_GIVE = "FILE_GIVE"
+        /** How long the chat says «asking» after a file was asked for. */
+        const val FILE_ASK_SHOW_MS = 60_000L
+        /** The same file is not asked for again before this. */
+        const val FILE_ASK_AGAIN_MS = 5 * 60_000L
+        /** The biggest file this device gives when asked (it goes whole in memory, as base64). */
+        const val FILE_GIVE_MAX_BYTES = 25L * 1024 * 1024
         const val MAX_THREAD = 1000
         /** Cuántos mensajes en partes ya terminados se recuerdan, para que un aviso tardío no los reviva. */
         const val ARRIVING_DONE_MAX = 256
@@ -106,8 +115,12 @@ class MessengerEngine(
     /** pubkey -> `incompatible` | `unknown`: what their greeting said about their version (§14). */
     @Volatile var peerCompat: Map<String, String> = emptyMap(); private set
     val pairingCode: String? get() = friends.code
-    /** The contact whose conversation is on screen: what arrives there is born read. */
+    /**
+     * The contact whose conversation is on screen: what arrives there is born read. Opening it (or
+     * coming back to it) asks for the files its messages have and this device does not ([askMissingFiles]).
+     */
     @Volatile var active: String? = null
+        set(v) { field = v; if (v != null) scope.launch { runCatching { askMissingFiles(v) }.onFailure { onWarn("asking for missing files", it) } } }
 
     var onChange: () -> Unit = {}
     /**
@@ -349,6 +362,7 @@ class MessengerEngine(
         friends.refreshCode()
         for (c in peers.contacts()) sendHelloTo(str(c, "publickey") ?: continue)
         flushOutbox()
+        active?.let { runCatching { askMissingFiles(it) }.onFailure { e -> onWarn("asking for missing files", e) } }
         changed()
     }
 
@@ -562,6 +576,9 @@ class MessengerEngine(
                 }
                 "DM_ACK" -> onAck(m)
                 "DM_COPY" -> onCopy(m)
+                // My device asks for a file it does not have: from any chat of mine.
+                FILE_ASK -> str(m.payload, "id")?.let { id -> giveFile(id, threads.threads()) { friends.sendOwn(own.pub, it, true) } }
+                FILE_GIVE -> takeFile(m, threads.threads())
             }
             return
         }
@@ -571,6 +588,9 @@ class MessengerEngine(
             "HELLO" -> onHello(m, r.who)
             "DM" -> onDM(m, str(c, "publickey")!!, str(c, "nickname") ?: str(c, "publickey")!!.take(8))
             "DM_ACK" -> onAck(m)
+            // A contact asks only for what is in ITS chat, and what it gives goes only there.
+            FILE_ASK -> str(m.payload, "id")?.let { id -> val pk = str(c, "publickey")!!; giveFile(id, listOf(pk)) { sendToContact(pk, it, quiet = true) } }
+            FILE_GIVE -> takeFile(m, listOf(str(c, "publickey")!!))
             "RATING_QUERY" -> onRatingQuery(m, c)
             "RATING_REPLY" -> onRatingReply(m)
         }
@@ -614,6 +634,81 @@ class MessengerEngine(
         dir.mkdirs()
         java.io.File(dir, safeName(mid)).writeBytes(bytes)
         return buildJsonObject { put("name", name); put("mime", mime); put("size", bytes.size); declared?.let { put("of", it) } }
+    }
+
+    // ---------- a file that is not on this device is asked for ----------
+
+    /**
+     * LO QUE NO ESTÁ SE PIDE (dueño, 2026-12-18: «¿por qué no intenta descargar?»). The history of
+     * the account travels between its devices by the vault backup, and the backup does not carry the
+     * bytes: a video that reached the phone was, on the tablet, a message with «this file is not on
+     * this device» and nothing more. And the account's CDN keeps up to 512 KB, so a video is not there
+     * either. Now the open chat asks, by the message id, my other devices (the PC's agent among them)
+     * and, if it is a contact's chat, that contact: whoever has the bytes gives them ([giveFile]), and
+     * they go into the message that was waiting ([takeFile]). Once every [FILE_ASK_AGAIN_MS] per file.
+     */
+    private val fileAsks = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** A file of message [id] was asked for a moment ago: the chat says «asking» instead of «missing». */
+    fun askingFile(id: String): Boolean = fileAsks[id]?.let { now() - it < FILE_ASK_SHOW_MS } == true
+
+    private fun wantsFile(e: JsonObject): Boolean {
+        val id = str(e, "id") ?: return false
+        val media = e["media"] as? JsonObject ?: return false
+        return mediaFile(id) == null || media["of"] != null
+    }
+
+    suspend fun askMissingFiles(pk: String): Unit = withContext(engine) {
+        if (mediaDir == null) return@withContext
+        val t = now()
+        val ids = threads.list(pk).filter { wantsFile(it) }.mapNotNull { str(it, "id") }
+            .filter { id -> fileAsks[id]?.let { t - it < FILE_ASK_AGAIN_MS } != true }
+        if (ids.isEmpty()) return@withContext
+        ids.forEach { fileAsks[it] = t }
+        changed()
+        val own = runCatching { friends.ownDevices() }.getOrElse { onWarn("could not read my devices", it); emptyList() }
+        val toContact = ownDevice(pk) == null && chatOf(pk) == null
+        for (id in ids) {
+            val ask = buildJsonObject { put("type", FILE_ASK); put("id", id) }
+            for (d in own) runCatching { friends.sendOwn(d.pub, ask, true) }.onFailure { onWarn("file ask to ${d.label ?: d.pub.take(8)}", it) }
+            if (toContact) runCatching { sendToContact(pk, ask, quiet = true) }.onFailure { onWarn("file ask to the contact", it) }
+        }
+        // When the wait is over the chat stops saying «asking»: it says the file is not here.
+        scope.launch { delay(FILE_ASK_SHOW_MS + 500); changed() }
+    }
+
+    /**
+     * Someone asks for the file of message [id]: if it is in one of [pks]'s chats and whole on this
+     * device, it goes back with [reply]. Up to [FILE_GIVE_MAX_BYTES]: a bigger one would not fit in memory
+     * as base64 on a phone (a 40 MB one already took Android down).
+     */
+    private suspend fun giveFile(id: String, pks: List<String>, reply: suspend (JsonObject) -> Unit) {
+        if (id.isEmpty() || id.length > 64) return
+        val entry = pks.firstNotNullOfOrNull { pk -> threads.list(pk).firstOrNull { str(it, "id") == id } } ?: return
+        val media = entry["media"] as? JsonObject ?: return
+        if (media["of"] != null) return
+        val f = mediaFile(id) ?: return
+        if (f.length() > FILE_GIVE_MAX_BYTES) { onWarn("asked for a file of ${f.length()} bytes: too big to give", null); return }
+        val bytes = f.readBytes()
+        runCatching {
+            reply(buildJsonObject {
+                put("type", FILE_GIVE); put("id", id)
+                put("file", buildJsonObject {
+                    put("name", str(media, "name") ?: "archivo"); put("mime", str(media, "mime") ?: "application/octet-stream")
+                    put("size", bytes.size); put("data", java.util.Base64.getEncoder().encodeToString(bytes))
+                })
+            })
+        }.onFailure { onWarn("could not give the file $id", it) }
+    }
+
+    /** The file of a message that was waiting for it: only into one of [pks]'s chats, only if it is missing here. */
+    private fun takeFile(m: SealedSession.Message, pks: List<String>) {
+        val id = str(m.payload, "id") ?: return
+        val file = m.payload["file"] as? JsonObject ?: return
+        val pk = pks.firstOrNull { pk -> threads.list(pk).any { str(it, "id") == id && wantsFile(it) } } ?: return
+        keepLateFile(pk, id, file)
+        fileAsks.remove(id)
+        changed()
     }
 
     /**

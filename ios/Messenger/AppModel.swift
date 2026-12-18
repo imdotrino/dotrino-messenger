@@ -26,7 +26,8 @@ final class AppModel: ObservableObject {
     }
     /// A file that arrived: name, type and where the engine kept it (nil = not kept).
     /// `url` nil: not on this device. `of`: it arrived incomplete (`size` bytes of `of`), and does not open.
-    struct Media: Equatable { let name: String; let mime: String; let url: URL?; var size: Int64 = 0; var of: Int64? = nil }
+    /// `asking`: not on this device, and asked for a moment ago to my other devices and to whoever sent it.
+    struct Media: Equatable { let name: String; let mime: String; let url: URL?; var size: Int64 = 0; var of: Int64? = nil; var asking = false }
     /// `from`: where it comes from (a console of my PC); `quote`: in an answer, the message it answers, in one line.
     struct Message: Identifiable, Equatable { let id: String; let mine: Bool; let text: String; let ts: Int64; let pending: Bool; var media: Media? = nil; var from: String? = nil; var quote: String? = nil }
 
@@ -337,9 +338,10 @@ final class AppModel: ObservableObject {
         if let pk = open {
             let thread = await e.thread(pk)
             let byId = Dictionary(thread.compactMap { m in m["id"]?.string.map { ($0, m) } }, uniquingKeysWith: { a, _ in a })
+            let asking = await e.askingFiles()
             messages = thread.map { m in
                 let id = m["id"]?.string ?? UUID().uuidString
-                let media = m["media"].flatMap { md in md["name"]?.string.map { Media(name: $0, mime: md["mime"]?.string ?? "", url: md["of"] == nil ? e.mediaFile(id, name: $0) : nil, size: md["size"]?.int ?? 0, of: md["of"]?.int) } }
+                let media = m["media"].flatMap { md in md["name"]?.string.map { Media(name: $0, mime: md["mime"]?.string ?? "", url: md["of"] == nil ? e.mediaFile(id, name: $0) : nil, size: md["size"]?.int ?? 0, of: md["of"]?.int, asking: asking.contains(id)) } }
                 return Message(id: id, mine: m["dir"]?.string == "out", text: m["text"]?.string ?? "",
                                ts: m["ts"]?.int ?? 0, pending: m["pending"]?.bool ?? false, media: media,
                                from: m["from"]?.string, quote: m["re"]?.string.flatMap { byId[$0] }.flatMap { Self.preview($0) })

@@ -138,7 +138,11 @@ actor MessengerEngine {
         h.isVouched = { [weak self] pk in await self?.isVouched(pk) ?? false }
         await friends.setHooks(h)
     }
-    func setActive(_ pk: String?) { active = pk }
+    /// Opening a chat (or coming back to it) asks for the files its messages have and this device does not (`askMissingFiles`).
+    func setActive(_ pk: String?) {
+        active = pk
+        if let pk { Task { await askMissingFiles(pk) } }
+    }
 
     /** Stops listening and renewing the code (the app is starting again with another profile). */
     func stop() async {
@@ -305,6 +309,7 @@ actor MessengerEngine {
         await friends.refreshCode()
         for c in await friends.contacts() { if let pk = c["publickey"]?.string { await sendHello(to: pk) } }
         await flushOutbox()
+        if let pk = active { await askMissingFiles(pk) }
         onChange()
     }
 
@@ -500,6 +505,10 @@ actor MessengerEngine {
                 else { print("[messenger] a chat that could not be read: message dropped") }
             case "DM_ACK": onAck(m)
             case "DM_COPY": await onCopy(m)
+            // My device asks for a file it does not have: from any chat of mine.
+            case Self.fileAsk:
+                if let id = m.payload["id"]?.string { await giveFile(id, threads.threads()) { [friends] p in try await friends.sendOwn(own.pub, p, quiet: true) } }
+            case Self.fileGive: takeFile(m, threads.threads())
             default: break
             }
             return
@@ -509,6 +518,10 @@ actor MessengerEngine {
         case "HELLO": await onHello(m, r.who)
         case "DM": await onDM(m, cpk, c["nickname"]?.string ?? String(cpk.prefix(8)))
         case "DM_ACK": onAck(m)
+        // A contact asks only for what is in ITS chat, and what it gives goes only there.
+        case Self.fileAsk:
+            if let id = m.payload["id"]?.string { await giveFile(id, [cpk]) { [weak self] p in try await self?.sendToContact(cpk, p, quiet: true) } }
+        case Self.fileGive: takeFile(m, [cpk])
         case "RATING_QUERY": await onRatingQuery(m, c)
         case "RATING_REPLY": onRatingReply(m)
         default: break
@@ -565,6 +578,84 @@ actor MessengerEngine {
         var out: [String: JSON] = ["name": .string(name), "mime": .string(mime), "size": .int(Int64(bytes.count))]
         if let declared = raw?["size"]?.int, declared > 0, declared != Int64(bytes.count) { out["of"] = .int(declared) }
         return .object(out)
+    }
+
+    // MARK: a file that is not on this device is asked for
+
+    /// LO QUE NO ESTÁ SE PIDE (dueño, 2026-12-18: «¿por qué no intenta descargar?»). The history of the
+    /// account travels between its devices by the vault backup, which does not carry the bytes: a video
+    /// that reached the phone was, here, a message with «this file is not on this device» and nothing
+    /// more; the account's CDN keeps up to 512 KB, so a video is not there either. Now the open chat
+    /// asks, by the message id, my other devices (the PC's agent among them) and, if it is a contact's
+    /// chat, that contact: whoever has the bytes gives them (`giveFile`) and they go into the message
+    /// that was waiting (`takeFile`). Once every `fileAskAgainSeconds` per file.
+    static let fileAsk = "FILE_ASK"
+    static let fileGive = "FILE_GIVE"
+    static let fileAskShowSeconds: Double = 60
+    static let fileAskAgainSeconds: Double = 5 * 60
+    /// The biggest file this device gives when asked (it goes whole in memory, as base64).
+    static let fileGiveMaxBytes = 25 * 1024 * 1024
+    private var fileAskedAt: [String: Int64] = [:]
+
+    /// The files asked for a moment ago: the chat says «asking» instead of «missing».
+    func askingFiles() -> Set<String> {
+        let t = nowMs()
+        return Set(fileAskedAt.filter { Double(t - $0.value) < Self.fileAskShowSeconds * 1000 }.keys)
+    }
+
+    private func wantsFile(_ e: JSON) -> Bool {
+        guard let id = e["id"]?.string, let md = e["media"], let name = md["name"]?.string else { return false }
+        return md["of"] != nil || mediaFile(id, name: name) == nil
+    }
+
+    func askMissingFiles(_ pk: String) async {
+        guard mediaDir != nil else { return }
+        let t = nowMs()
+        let ids = threads.list(pk).filter { wantsFile($0) }.compactMap { $0["id"]?.string }
+            .filter { id in fileAskedAt[id].map { Double(t - $0) >= Self.fileAskAgainSeconds * 1000 } ?? true }
+        if ids.isEmpty { return }
+        for id in ids { fileAskedAt[id] = t }
+        onChange()
+        let own = await friends.ownDevices()
+        let toContact = await ownDevice(pk) == nil && chatOf(pk) == nil
+        for id in ids {
+            let ask: JSON = ["type": .string(Self.fileAsk), "id": .string(id)]
+            for d in own {
+                do { try await friends.sendOwn(d.pub, ask, quiet: true) }
+                catch { print("[messenger] file ask to \(d.label ?? String(d.pub.prefix(8))) failed: \(error)") }
+            }
+            if toContact {
+                do { try await sendToContact(pk, ask, quiet: true) } catch { print("[messenger] file ask to the contact failed: \(error)") }
+            }
+        }
+        // When the wait is over the chat stops saying «asking»: it says the file is not here.
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((Self.fileAskShowSeconds + 0.5) * 1_000_000_000))
+            await self?.changed()
+        }
+    }
+
+    /// Someone asks for the file of message `id`: if it is in one of `pks`'s chats and whole on this
+    /// device, it goes back with `reply`.
+    private func giveFile(_ id: String, _ pks: [String], reply: @escaping @Sendable (JSON) async throws -> Void) async {
+        guard !id.isEmpty, id.count <= 64 else { return }
+        guard let e = pks.lazy.compactMap({ pk in self.threads.list(pk).first { $0["id"]?.string == id } }).first,
+              let md = e["media"], md["of"] == nil, let name = md["name"]?.string,
+              let url = mediaFile(id, name: name), let bytes = try? Data(contentsOf: url) else { return }
+        if bytes.count > Self.fileGiveMaxBytes { print("[messenger] asked for a file of \(bytes.count) bytes: too big to give"); return }
+        let file: JSON = ["name": .string(name), "mime": .string(md["mime"]?.string ?? "application/octet-stream"),
+                          "size": .int(Int64(bytes.count)), "data": .string(bytes.base64EncodedString())]
+        do { try await reply(["type": .string(Self.fileGive), "id": .string(id), "file": file]) }
+        catch { print("[messenger] could not give the file \(id): \(error)") }
+    }
+
+    /// The file of a message that was waiting for it: only into one of `pks`'s chats, only if it is missing here.
+    private func takeFile(_ m: SealedSession.Message, _ pks: [String]) {
+        guard let id = m.payload["id"]?.string, let file = m.payload["file"], file.object != nil else { return }
+        guard let pk = pks.first(where: { pk in threads.list(pk).contains { $0["id"]?.string == id && wantsFile($0) } }) else { return }
+        keepLateFile(pk, id, file)
+        fileAskedAt[id] = nil
+        onChange()
     }
 
     /// EL MENSAJE YA ESTÁ, PERO SU ARCHIVO NO (dueño, 2026-12-06: «si un video llega a un dispositivo
