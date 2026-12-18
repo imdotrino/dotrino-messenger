@@ -158,6 +158,8 @@ class MessengerEngine(
          * a failure stays in the chat with its [code]; [retrying]: the sender resends it another way.
          */
         val via: String = "proxy", val failed: Boolean = false, val code: String? = null, val status: Int? = null, val retrying: Boolean = false,
+        /** Parts stopped coming and the missing ones are being asked for (1 to 3). */
+        val asking: Int = 0,
     )
 
     /** What is arriving in parts, by chat (the contact's account, or my device). */
@@ -193,8 +195,8 @@ class MessengerEngine(
             } else {
                 if (arrivingDone.containsKey(a.id)) return
                 val cur = arriving[key]
-                if (cur?.id == a.id && cur.got >= a.got) return
-                arriving = arriving + (key to Arriving(a.id, a.got, a.of, since = if (cur == null || cur.failed) now() else cur.since, via = a.via))
+                if (cur?.id == a.id && cur.got >= a.got && cur.asking == a.asking) return
+                arriving = arriving + (key to Arriving(a.id, a.got, a.of, since = if (cur == null || cur.failed) now() else cur.since, via = a.via, asking = a.asking))
                 advanced = cur?.id == a.id
             }
         }

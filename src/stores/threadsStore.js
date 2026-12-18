@@ -745,7 +745,7 @@ export const useThreadsStore = defineStore('threads', () => {
       return
     }
     const prev = incoming.value[key]
-    incoming.value = { ...incoming.value, [key]: { id: p.id, got: p.got, of: p.of, via: p.via, since: prev?.failed ? Date.now() : since } }
+    incoming.value = { ...incoming.value, [key]: { id: p.id, got: p.got, of: p.of, via: p.via, ...(p.asking ? { asking: p.asking } : {}), since: prev?.failed ? Date.now() : since } }
   }
 
   /**

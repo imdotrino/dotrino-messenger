@@ -97,6 +97,8 @@ actor MessengerEngine {
     struct Arriving: Sendable, Equatable {
         let id: String; let got: Int; let of: Int; var processing = false; var since: Int64 = nowMs()
         var via = "proxy"; var failed = false; var code: String? = nil; var status: Int? = nil; var retrying = false
+        /// Parts stopped coming and the missing ones are being asked for (1 to 3).
+        var asking = 0
     }
     /// One being resent waits this for the resend; one that is over stays this long in the chat.
     static let resendWaitSeconds: Double = 120
@@ -210,9 +212,9 @@ actor MessengerEngine {
             return
         }
         if arrivingDone.contains(a.id) { return }
-        if let cur = arriving[key], cur.id == a.id, cur.got >= a.got { return }
+        if let cur = arriving[key], cur.id == a.id, cur.got >= a.got, cur.asking == a.asking { return }
         let prev = arriving[key]
-        arriving[key] = Arriving(id: a.id, got: a.got, of: a.of, since: prev == nil || prev!.failed ? nowMs() : prev!.since, via: a.via)
+        arriving[key] = Arriving(id: a.id, got: a.got, of: a.of, since: prev == nil || prev!.failed ? nowMs() : prev!.since, via: a.via, asking: a.asking)
         changed()
         // Lo que deja de recibir partes no se queda «recibiendo» para siempre: dotrino-native solo
         // caduca un mensaje a medias cuando llega OTRA parte.

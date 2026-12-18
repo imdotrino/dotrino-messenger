@@ -19,7 +19,8 @@ fun arrivingText(x: MessengerEngine.Arriving, long: Boolean): String {
     val key = when {
         x.failed && x.retrying -> if (long) "transfer.retrying" else "transfer.retryingShort"
         x.failed -> if (long) "transfer.failed" else "transfer.failedShort"
+        x.asking > 0 -> if (long) "transfer.asking" else "transfer.askingShort"
         else -> if (long) "transfer.coming" else "transfer.comingShort"
     }
-    return t(key, "via" to via, "pct" to pct, "why" to why)
+    return t(key, "via" to via, "pct" to pct, "why" to why, "n" to x.asking)
 }

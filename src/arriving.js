@@ -17,18 +17,20 @@ function why (tr, x) {
 
 /**
  * @param {any} t  el diccionario del idioma (t.value)
- * @param {{ got: number, of: number, via?: string, processing?: boolean, failed?: boolean, retrying?: boolean, code?: string, status?: number }} x
+ * @param {{ got: number, of: number, via?: string, processing?: boolean, failed?: boolean, retrying?: boolean, code?: string, status?: number, asking?: number }} x
  * @param {'long' | 'short'} size
  */
 export function arrivingText (t, x, size) {
   const tr = t.transfer
   const via = (x.via && tr.via[x.via]) || ''
   const pct = String(Math.floor((x.got || 0) * 100 / (x.of || 1)))
-  const fill = (/** @type {string} */ s) => s.replace('{via}', via).replace('{pct}', pct).replace('{why}', why(tr, x)).replace(/\s+([:…,.])/g, '$1').replace(/\s{2,}/g, ' ')
+  const fill = (/** @type {string} */ s) => s.replace('{n}', String(x.asking || 0)).replace('{via}', via).replace('{pct}', pct).replace('{why}', why(tr, x)).replace(/\s+([:…,.])/g, '$1').replace(/\s{2,}/g, ' ')
   if (x.processing) return size === 'long' ? t.conv.processing : t.list.processing
   if (x.failed) {
     if (x.retrying) return fill(size === 'long' ? tr.retrying : tr.retryingShort)
     return fill(size === 'long' ? tr.failed : tr.failedShort)
   }
+  // Dejaron de llegar partes y se piden las que faltan (proxy-client 0.82.0).
+  if (x.asking) return fill(size === 'long' ? tr.asking : tr.askingShort)
   return fill(size === 'long' ? tr.coming : tr.comingShort)
 }

@@ -16,6 +16,7 @@ func arrivingText(_ x: MessengerEngine.Arriving, long: Bool) -> String {
     } else if let c = x.code, has("transfer.why.\(c)") { why = t("transfer.why.\(c)") }
     else { why = t("transfer.why.other", ["code": x.code ?? "?"]) }
     let key = x.failed ? (x.retrying ? (long ? "transfer.retrying" : "transfer.retryingShort") : (long ? "transfer.failed" : "transfer.failedShort"))
+                       : x.asking > 0 ? (long ? "transfer.asking" : "transfer.askingShort")
                        : (long ? "transfer.coming" : "transfer.comingShort")
-    return t(key, ["via": via, "pct": pct, "why": why])
+    return t(key, ["via": via, "pct": pct, "why": why, "n": x.asking])
 }
