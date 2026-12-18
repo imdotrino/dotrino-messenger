@@ -25,7 +25,8 @@ final class AppModel: ObservableObject {
         var own = false
     }
     /// A file that arrived: name, type and where the engine kept it (nil = not kept).
-    struct Media: Equatable { let name: String; let mime: String; let url: URL? }
+    /// `url` nil: not on this device. `of`: it arrived incomplete (`size` bytes of `of`), and does not open.
+    struct Media: Equatable { let name: String; let mime: String; let url: URL?; var size: Int64 = 0; var of: Int64? = nil }
     /// `from`: where it comes from (a console of my PC); `quote`: in an answer, the message it answers, in one line.
     struct Message: Identifiable, Equatable { let id: String; let mine: Bool; let text: String; let ts: Int64; let pending: Bool; var media: Media? = nil; var from: String? = nil; var quote: String? = nil }
 
@@ -244,6 +245,17 @@ final class AppModel: ObservableObject {
     /// On screen and allowed: Bluetooth on. In the background: off (and it stops saying it is there).
     func sceneActive(_ active: Bool) {
         if active, engine != nil { Task { await noteDelivered() } }
+        // In the background nothing is in front of the eyes: what arrives stays unread. BACK WITH A CHAT
+        // OPEN (dueño, 2026-12-18), «New» goes before what arrived meanwhile, and it is read.
+        if let e = engine {
+            Task {
+                await e.setActive(active ? open : nil)
+                guard active, let pk = open, let first = await e.firstUnread(pk) else { return }
+                firstUnread = first
+                await e.markRead(pk)
+                await refresh()
+            }
+        }
         if active, engine != nil, CBManager.authorization == .allowedAlways { bluetooth.start() }
         else if !active { bluetooth.stop() }
     }
@@ -327,7 +339,7 @@ final class AppModel: ObservableObject {
             let byId = Dictionary(thread.compactMap { m in m["id"]?.string.map { ($0, m) } }, uniquingKeysWith: { a, _ in a })
             messages = thread.map { m in
                 let id = m["id"]?.string ?? UUID().uuidString
-                let media = m["media"].flatMap { md in md["name"]?.string.map { Media(name: $0, mime: md["mime"]?.string ?? "", url: e.mediaFile(id, name: $0)) } }
+                let media = m["media"].flatMap { md in md["name"]?.string.map { Media(name: $0, mime: md["mime"]?.string ?? "", url: md["of"] == nil ? e.mediaFile(id, name: $0) : nil, size: md["size"]?.int ?? 0, of: md["of"]?.int) } }
                 return Message(id: id, mine: m["dir"]?.string == "out", text: m["text"]?.string ?? "",
                                ts: m["ts"]?.int ?? 0, pending: m["pending"]?.bool ?? false, media: media,
                                from: m["from"]?.string, quote: m["re"]?.string.flatMap { byId[$0] }.flatMap { Self.preview($0) })
@@ -348,7 +360,7 @@ final class AppModel: ObservableObject {
     func openConversation(_ pk: String?) async {
         // Noted BEFORE marking it read.
         if let pk, let e = engine {
-            firstUnread = await e.thread(pk).first { $0["dir"]?.string == "in" && $0["_read"]?.bool != true }?["id"]?.string
+            firstUnread = await e.firstUnread(pk)
         } else { firstUnread = nil }
         open = pk
         await engine?.setActive(pk)

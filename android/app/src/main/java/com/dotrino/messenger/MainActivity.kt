@@ -127,7 +127,22 @@ class MainActivity : Activity() {
     private fun codeIn(i: Intent?): String? = i?.data?.fragment?.let { f -> Regex("add=([^&]+)").find(f)?.groupValues?.get(1)?.let(Friends::codeFromText) }
 
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("open", open) }
-    override fun onResume() { super.onResume(); resumed = true; engine?.active = open; if (engine == null) boot() else startBluetooth() }
+    override fun onResume() { super.onResume(); resumed = true; engine?.active = open; if (engine == null) boot() else { startBluetooth(); readOpenChat() } }
+
+    /**
+     * BACK TO THE APP WITH A CHAT OPEN (dueño, 2026-12-18: «¿qué pasa con el indicador de mensajes
+     * nuevos?»). What arrived while away stayed unread with the chat in front, and «New» did not
+     * show. Now «New» goes before it, the scroll goes there, and it is read.
+     */
+    private fun readOpenChat() {
+        val e = engine ?: return
+        val pk = open ?: return
+        val first = e.firstUnread(pk) ?: return
+        firstUnread = first
+        conversation?.takeIf { it.pk == pk }?.newSince(first)
+        notify.clear(pk)
+        scope.launch { e.markRead(pk) }
+    }
     override fun onPause() { resumed = false; engine?.active = null; Messenger.bluetooth?.stop(); super.onPause() }
 
     // ---------- Bluetooth ----------
@@ -458,7 +473,7 @@ class MainActivity : Activity() {
     fun openConversation(pk: String) {
         // Noted BEFORE marking it read: the conversation starts there (owner, 2026-12-04).
         val th = engine?.thread(pk).orEmpty()
-        firstUnread = th.firstOrNull { str(it, "dir") == "in" && (it["_read"] as? kotlinx.serialization.json.JsonPrimitive)?.content != "true" }?.let { str(it, "id") }?.ifEmpty { null }
+        firstUnread = engine?.firstUnread(pk)
         convPlace.pk = null; conversation = null
         open = pk
         engine?.active = if (resumed) pk else null

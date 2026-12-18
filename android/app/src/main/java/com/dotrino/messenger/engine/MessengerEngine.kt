@@ -213,6 +213,8 @@ class MessengerEngine(
         val who = friends.sender(a) ?: return false
         val entry = threads.threads().firstNotNullOfOrNull { pk -> threads.list(pk).firstOrNull { str(it, "id") == a.id } } ?: return false
         if (mediaFile(a.id) == null) return false
+        // One that arrived incomplete is fetched again: the new copy can come whole.
+        if ((entry["media"] as? JsonObject)?.get("of") != null) return false
         // The copy of something I wrote on another device of mine is not acknowledged: there, «delivered» is the other person's to say.
         if (str(entry, "dir") == "out") return true
         val pk = who.own?.pub ?: who.contact?.let { str(it, "publickey") } ?: return false
@@ -393,6 +395,18 @@ class MessengerEngine(
         requests().any { it.dir == "in" } ||
             (contacts().mapNotNull { str(it, "publickey") } + ownDevices().map { it.pub } + chats().mapNotNull { str(it, "publickey") }).any { unread(it) > 0 }
     }
+    /**
+     * THE FIRST UNREAD, as the PWA (`firstUnreadOf`): only what came AFTER the last message read or
+     * sent. It was the first one without `_read` in the whole thread, and an old one that arrived
+     * unmarked (from the backup, from another device) put «New» and the scroll far back.
+     */
+    fun firstUnread(pubkey: String): String? {
+        val th = thread(pubkey)
+        var i = th.size
+        while (i > 0 && str(th[i - 1], "dir") == "in" && (th[i - 1]["_read"] as? JsonPrimitive)?.content != "true") i--
+        return if (i < th.size) str(th[i], "id")?.ifEmpty { null } else null
+    }
+
     fun unread(pubkey: String) = threads.list(pubkey).count { str(it, "dir") == "in" && (it["_read"] as? JsonPrimitive)?.content != "true" }
 
     /** The friend requests, both ways (the inbox of [Friends]). */
@@ -591,9 +605,13 @@ class MessengerEngine(
         if (bytes.isEmpty()) return null
         val mime = str(raw, "mime")?.lowercase()?.takeIf { Regex("^[a-z0-9.+-]+/[a-z0-9.+-]+$").matches(it) } ?: "application/octet-stream"
         val name = (str(raw, "name") ?: "").split('/', '\\').last().replace(Regex("[\\u0000-\\u001f\\u007f]"), "").trim().take(200).ifEmpty { "archivo" }
+        // INCOMPLETE (dueño, 2026-12-18: «llegan archivos que no se abren, si están incompletos debería
+        // mostrarlo»): the sender says how many bytes it has (`size`); if others arrived, what came is
+        // kept and the chat says so (`of`). Without `size` (an old sender) there is nothing to compare.
+        val declared = long(raw, "size")?.takeIf { it > 0 && it != bytes.size.toLong() }
         dir.mkdirs()
         java.io.File(dir, safeName(mid)).writeBytes(bytes)
-        return buildJsonObject { put("name", name); put("mime", mime); put("size", bytes.size) }
+        return buildJsonObject { put("name", name); put("mime", mime); put("size", bytes.size); declared?.let { put("of", it) } }
     }
 
     /**
@@ -604,7 +622,9 @@ class MessengerEngine(
      * repetido. Ahora, si el archivo no está en este aparato, se guarda y se apunta en la entrada.
      */
     private fun keepLateFile(pk: String, mid: String, file: JsonObject) {
-        if (mediaFile(mid) != null) return
+        // One that arrived incomplete is replaced by the new copy (the sender resent it).
+        val had = threads.list(pk).firstOrNull { str(it, "id") == mid }?.get("media") as? JsonObject
+        if (mediaFile(mid) != null && had?.get("of") == null) return
         val media = keepFile(mid, file) ?: return
         update(pk, mid) { e -> e + ("media" to media) }
     }

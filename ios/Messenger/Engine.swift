@@ -377,6 +377,14 @@ actor MessengerEngine {
     }
     func isOnline(_ pk: String) async -> Bool { await friends.isOnline(pk) }
     func thread(_ pk: String) -> [JSON] { threads.list(pk).sorted { ($0["ts"]?.int ?? 0) < ($1["ts"]?.int ?? 0) } }
+    /// THE FIRST UNREAD, as the PWA (`firstUnreadOf`): only what came AFTER the last message read or
+    /// sent. An old one that arrived unmarked (backup, another device) put «New» far back.
+    func firstUnread(_ pk: String) -> String? {
+        let th = thread(pk)
+        var i = th.count
+        while i > 0, th[i - 1]["dir"]?.string == "in", th[i - 1]["_read"]?.bool != true { i -= 1 }
+        return i < th.count ? th[i]["id"]?.string : nil
+    }
     func unread(_ pk: String) -> Int { threads.list(pk).filter { $0["dir"]?.string == "in" && $0["_read"]?.bool != true }.count }
     func requests() async -> [Request] { await friends.requests }
     var pairingCode: String? { get async { await friends.code } }
@@ -550,7 +558,11 @@ actor MessengerEngine {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try bytes.write(to: dir.appendingPathComponent(Self.fileName(mid, name)), options: [.atomic, .completeFileProtection])
         } catch { print("messenger: could not keep a file: \(error)"); return nil }
-        return ["name": .string(name), "mime": .string(mime), "size": .int(Int64(bytes.count))]
+        // INCOMPLETE (dueño, 2026-12-18): the sender says how many bytes it has (`size`); if others
+        // arrived, what came is kept and the chat says so (`of`). Without `size` there is nothing to compare.
+        var out: [String: JSON] = ["name": .string(name), "mime": .string(mime), "size": .int(Int64(bytes.count))]
+        if let declared = raw?["size"]?.int, declared > 0, declared != Int64(bytes.count) { out["of"] = .int(declared) }
+        return .object(out)
     }
 
     /// EL MENSAJE YA ESTÁ, PERO SU ARCHIVO NO (dueño, 2026-12-06: «si un video llega a un dispositivo
@@ -560,7 +572,8 @@ actor MessengerEngine {
     private func keepLateFile(_ pk: String, _ mid: String, _ file: JSON?) {
         guard var e = threads.list(pk).first(where: { $0["id"]?.string == mid })?.object else { return }
         let name = e["media"]?["name"]?.string ?? file?["name"]?.string ?? ""
-        if mediaFile(mid, name: name) != nil { return }
+        // One that arrived incomplete is replaced by the new copy (the sender resent it).
+        if mediaFile(mid, name: name) != nil, e["media"]?["of"] == nil { return }
         guard let media = keepFile(mid, file) else { return }
         e["media"] = media
         threads.put(pk, .object(e))
@@ -597,7 +610,9 @@ actor MessengerEngine {
     func alreadyHave(_ a: SealedSession.Arriving) async -> Bool {
         guard let who = await friends.sender(a), let pk = who.own?.pub ?? who.contact?["publickey"]?.string else { return false }
         guard let entry = threads.threads().lazy.compactMap({ [threads] t in threads.list(t).first { $0["id"]?.string == a.id } }).first,
-              mediaFile(a.id, name: entry["media"]?["name"]?.string ?? "") != nil else { return false }
+              mediaFile(a.id, name: entry["media"]?["name"]?.string ?? "") != nil,
+              // One that arrived incomplete is fetched again: the new copy can come whole.
+              entry["media"]?["of"] == nil else { return false }
         // The copy of something I wrote on another device of mine is not acknowledged: there, «delivered» is the other person's to say.
         if entry["dir"]?.string == "out" { return true }
         try? await sendToContact(pk, ["type": "DM_ACK", "id": .string(a.id)], quiet: true)

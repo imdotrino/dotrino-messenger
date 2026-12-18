@@ -18,7 +18,7 @@ class Conversation(
     private val onBack: () -> Unit,
     private val onRate: (String) -> Unit,
     /** The first message that was unread when it opened: the «New» separator goes before it, and the scroll starts there. */
-    private val firstUnread: String? = null,
+    private var firstUnread: String? = null,
     /** Where the scroll was in the last build of this screen: the screen is rebuilt on every change, and must not jump. */
     private val place: Place = Place(),
     /** Rebuild this screen («Show more» widens the window). */
@@ -87,6 +87,19 @@ class Conversation(
      * TOUCHED (dueño, 2026-12-13: «al descargar era imposible escribir»): a new text field loses the
      * focus, the keyboard and the word being written.
      */
+    /**
+     * Back to the app with this chat open and [id] arrived meanwhile: «New» goes before it and the
+     * next build scrolls there (the rebuild comes with marking it read).
+     */
+    fun newSince(id: String) {
+        firstUnread = id
+        val th = e.thread(pk)
+        val at = th.indexOfFirst { str(it, "id") == id }
+        if (at >= 0) place.shown = maxOf(place.shown, th.size - at + 5)
+        place.size = th.size; place.lastId = th.lastOrNull()?.let { str(it, "id") }
+        place.pending = AT_NEW
+    }
+
     suspend fun update() {
         val fresh = messages()
         val top = top ?: return
@@ -342,7 +355,16 @@ class Conversation(
     private fun mediaChip(id: String, media: kotlinx.serialization.json.JsonObject, mine: Boolean): View {
         val name = (media["name"] as? JsonPrimitive)?.content ?: ""
         val mime = (media["mime"] as? JsonPrimitive)?.content ?: ""
-        val file = e.mediaFile(id) ?: return content(null, name, mime, mine)
+        val of = (media["of"] as? JsonPrimitive)?.content?.toLongOrNull()
+        val file = e.mediaFile(id)
+        // INCOMPLETE, or not on this device (its entry came from the backup): said, not a name that does nothing on a tap.
+        if (file == null || of != null) return LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(content(null, name, mime, mine))
+            val size = (media["size"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0
+            val why = if (of != null) t("conv.fileIncomplete", "got" to humanSize(size), "of" to humanSize(of)) else t("conv.fileMissing")
+            addView(a.label(why, 12.5f, if (mine) 0xE6FFFFFF.toInt() else a.col(R.color.m_text), bold = true).apply { tag = if (of != null) "msg-file-incomplete" else "msg-file-missing" })
+        }
         // Every file has its actions under it: share it with another app, or keep a copy in Downloads.
         return LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
@@ -354,6 +376,13 @@ class Conversation(
                 addView(action("⬇  " + t("conv.download"), ink, "msg-file-download") { Player.save(a, file, name, mime) })
             })
         }
+    }
+
+    private fun humanSize(b: Long): String = when {
+        b < 1024 -> "$b B"
+        b < 1024 * 1024 -> "${b / 1024} KB"
+        b < 10L * 1048576 -> String.format(java.util.Locale.ROOT, "%.1f MB", b / 1048576.0)
+        else -> "${b / 1048576} MB"
     }
 
     /** A message in one line: its text, or the name of its file. */

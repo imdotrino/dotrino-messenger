@@ -323,6 +323,13 @@ struct ConversationView: View {
                 }
                 .onAppear { openedAt = Int64(Date().timeIntervalSince1970 * 1000); openWindow(); place(proxy) }
                 .onChange(of: m.messages.count) { _ in growWindow(); place(proxy) }
+                // Back to the app: «New» moved before what arrived meanwhile; the window takes it in and the scroll goes there.
+                .onChange(of: m.firstUnread) { u in
+                    guard let u, let at = m.messages.firstIndex(where: { $0.id == u }) else { return }
+                    shown = max(shown, m.messages.count - at + 5)
+                    seenCount = m.messages.count; seenLast = m.messages.last?.id
+                    placed = false; place(proxy)
+                }
                 .onChange(of: m.arriving[pk] != nil) { on in
                     if on { DispatchQueue.main.async { proxy.scrollTo("msg-arriving", anchor: .bottom) } }
                 }
@@ -372,9 +379,22 @@ struct ConversationView: View {
     /// hands to another app what it cannot show. The bytes are in the engine's media folder, never in
     /// the thread.
     /// A file and, under it, its actions: share it with another app, or save a copy in Files.
+    static func bytes(_ b: Int64) -> String {
+        if b < 1024 { return "\(b) B" }
+        if b < 1024 * 1024 { return "\(b / 1024) KB" }
+        return b < 10 * 1048576 ? String(format: "%.1f MB", Double(b) / 1048576) : "\(b / 1048576) MB"
+    }
+
     @ViewBuilder private func mediaChip(_ md: AppModel.Media, mine: Bool) -> some View {
         VStack(alignment: .trailing, spacing: 4) {
             mediaContent(md, mine: mine)
+            // INCOMPLETE, or not on this device: said, not a name that does nothing on a tap.
+            if let of = md.of {
+                Text(t("conv.fileIncomplete", ["got": Self.bytes(md.size), "of": Self.bytes(of)]))
+                    .font(.footnote.bold()).foregroundColor(mine ? .white : Palette.text).accessibilityIdentifier("msg-file-incomplete")
+            } else if md.url == nil {
+                Text(t("conv.fileMissing")).font(.footnote.bold()).foregroundColor(mine ? .white : Palette.text).accessibilityIdentifier("msg-file-missing")
+            }
             if let u = md.url {
                 HStack(spacing: 14) {
                     ShareLink(item: u) { Label(t("conv.share"), systemImage: "square.and.arrow.up") }

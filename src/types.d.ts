@@ -9,6 +9,8 @@ export interface FileMeta {
   size: number
   w: number
   h: number
+  /** ARCHIVO INCOMPLETO: el tamaño que dijo quien lo mandó, cuando llegaron menos bytes (`size`) */
+  of?: number
 }
 
 /** Un archivo con sus bytes, listo para mandar o recién llegado. */

@@ -141,6 +141,7 @@ export const messages = {
       saved: 'Guardado en Descargas',
       saveFailed: 'No se pudo guardar el archivo',
       fileMissing: 'Este archivo no está en este aparato',
+      fileIncomplete: 'Incompleto: llegaron {got} de {of}. No se puede abrir.',
       fileError: 'No se pudo mandar el archivo. Inténtalo de nuevo.',
       waits: {
         online: 'Es grande: sale cuando tu contacto se conecte',
@@ -354,6 +355,7 @@ export const messages = {
       saved: 'Saved to Downloads',
       saveFailed: 'Could not save the file',
       fileMissing: 'This file is not on this device',
+      fileIncomplete: 'Incomplete: {got} of {of} arrived. It cannot be opened.',
       fileError: 'The file could not be sent. Try again.',
       waits: {
         online: 'It is large: it goes when your contact comes online',

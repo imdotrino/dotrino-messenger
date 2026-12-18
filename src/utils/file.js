@@ -123,16 +123,21 @@ export async function readFile (file) {
  */
 export function validIncomingFile (raw) {
   if (!raw || typeof raw !== 'object') return null
-  const f = /** @type {{ data?: unknown, mime?: unknown, name?: unknown, w?: unknown, h?: unknown }} */ (raw)
+  const f = /** @type {{ data?: unknown, mime?: unknown, name?: unknown, size?: unknown, w?: unknown, h?: unknown }} */ (raw)
   if (!(f.data instanceof Uint8Array) || f.data.length === 0) return null
   const mime = typeof f.mime === 'string' && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(f.mime) ? f.mime.toLowerCase() : 'application/octet-stream'
+  // ARCHIVO INCOMPLETO (dueño, 2026-12-18: «llegan archivos que no se abren, si están incompletos
+  // debería mostrarlo»). Quien manda dice cuántos bytes tiene (`size`); si llegaron otros, se guarda
+  // lo que llegó y el chat lo dice. Sin `size` (un emisor viejo) no hay con qué comparar.
+  const declared = Number.isSafeInteger(f.size) && Number(f.size) > 0 ? Number(f.size) : 0
   return {
     name: cleanName(f.name),
     mime,
     size: f.data.length,
     data: f.data,
     w: Number(f.w) || 0,
-    h: Number(f.h) || 0
+    h: Number(f.h) || 0,
+    ...(declared && declared !== f.data.length ? { of: declared } : {})
   }
 }
 

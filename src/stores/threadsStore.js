@@ -433,6 +433,25 @@ export const useThreadsStore = defineStore('threads', () => {
   }
 
   /**
+   * Lo que el hilo guarda de un archivo; los bytes van aparte. `of` marca uno incompleto.
+   * @param {ChatFile} f
+   * @returns {import('../types').FileMeta}
+   */
+  const fileMeta = (f) => ({ name: f.name, mime: f.mime, size: f.size, w: f.w, h: f.h, ...(f.of ? { of: f.of } : {}) })
+
+  /**
+   * UN REPETIDO QUE TRAE EL ARCHIVO ENTERO sustituye al que llegó incompleto (quien lo mandó lo
+   * reenvió). Uno incompleto no pisa nada.
+   * @param {string} pubkey @param {string} id @param {ChatFile} f
+   */
+  const wholeFileLate = async (pubkey, id, f) => {
+    const e = (threads.value[pubkey] || []).find((x) => x.id === id)
+    if (!e?.file?.of || f.of) return
+    await saveFile(pubkey, id, f)
+    await updateEntry(pubkey, id, { file: fileMeta(f) })
+  }
+
+  /**
    * Guarda los bytes de un archivo en su hilo aparte (en base64: el almacén guarda JSON).
    * @param {string} pubkey
    * @param {string} id el del mensaje
@@ -739,6 +758,8 @@ export const useThreadsStore = defineStore('threads', () => {
   const alreadyHave = async (id, fromToken, meta) => {
     const entry = Object.values(threads.value).flat().find((e) => e.id === id)
     if (!entry) return false
+    // Uno que llegó incompleto se baja otra vez: la copia nueva puede venir entera.
+    if (entry.file?.of) return false
     const who = await friends.authenticate(fromToken, meta)
     const pubkey = who?.own?.pub || who?.contact?.publickey
     if (!pubkey) return false
@@ -858,7 +879,7 @@ export const useThreadsStore = defineStore('threads', () => {
     // El mismo mensaje puede llegar dos veces (cola offline + en vivo): una vez basta.
     if (!(threads.value[pubkey] || []).some(e => e.id === mid)) {
       if (file) await saveFile(pubkey, mid, file)
-      append(pubkey, { id: mid, dir: 'in', rx: Date.now(), text: cleanText, ts, queued: !!meta.queued, queuedAt: meta.queuedAt || null, ...(file ? { file: { name: file.name, mime: file.mime, size: file.size, w: file.w, h: file.h } } : {}), ...(re ? { re } : {}), ...(from ? { from } : {}), ...(contact.chat ? { chat: contact.nickname } : {}), ...(read ? { _read: true } : {}) })
+      append(pubkey, { id: mid, dir: 'in', rx: Date.now(), text: cleanText, ts, queued: !!meta.queued, queuedAt: meta.queuedAt || null, ...(file ? { file: fileMeta(file) } : {}), ...(re ? { re } : {}), ...(from ? { from } : {}), ...(contact.chat ? { chat: contact.nickname } : {}), ...(read ? { _read: true } : {}) })
       if (file) landed(pubkey)
       notify('message', {
         id: mid,
@@ -868,7 +889,7 @@ export const useThreadsStore = defineStore('threads', () => {
         file: file ? file.name : null,
         ts
       })
-    } else if (file) landed(pubkey)
+    } else if (file) { await wholeFileLate(pubkey, mid, file); landed(pubkey) }
     if (fromToken) contacts.markOnline(pubkey, fromToken)
     try { await sendToContact(pubkey, { type: 'DM_ACK', id: mid }, { quiet: true }) }
     catch (e) { console.warn('[messenger] ack failed:', asError(e).code || '', asError(e).message) }
@@ -896,9 +917,9 @@ export const useThreadsStore = defineStore('threads', () => {
       return
     }
     const pubkey = contact.publickey
-    if ((threads.value[pubkey] || []).some(e => e.id === payload.mid)) { if (file) landed(pubkey); return }
+    if ((threads.value[pubkey] || []).some(e => e.id === payload.mid)) { if (file) { await wholeFileLate(pubkey, payload.mid, file); landed(pubkey) }; return }
     if (file) await saveFile(pubkey, payload.mid, file)
-    append(pubkey, { id: payload.mid, dir: 'out', rx: Date.now(), text: sanitizeMessage(payload.text), ts: Number(payload.ts) || Date.now(), ...(file ? { file: { name: file.name, mime: file.mime, size: file.size, w: file.w, h: file.h } } : {}), ...(re ? { re } : {}), ...(chat ? { chat: chat.title } : {}) })
+    append(pubkey, { id: payload.mid, dir: 'out', rx: Date.now(), text: sanitizeMessage(payload.text), ts: Number(payload.ts) || Date.now(), ...(file ? { file: fileMeta(file) } : {}), ...(re ? { re } : {}), ...(chat ? { chat: chat.title } : {}) })
     if (file) landed(pubkey)
   }
 
@@ -1050,6 +1071,21 @@ export const useThreadsStore = defineStore('threads', () => {
 
   // Y lo que se ve al abrir la app queda leído, como al entrar en la conversación.
   if (activePubkey.value) markThreadRead(activePubkey.value).catch(() => {})
+
+  // AL VOLVER A LA APP con una conversación abierta (dueño, 2026-12-18: «¿qué pasa con el
+  // indicador de mensajes nuevos?»). Lo que llegó con la ventana escondida entraba sin leer y se
+  // quedaba así: el contador seguía subido con el chat delante y la barra «Nuevos» no aparecía.
+  // Ahora la barra se pone delante de lo que llegó mientras no mirabas, y queda leído.
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      const pk = activePubkey.value
+      if (document.visibilityState !== 'visible' || !pk) return
+      const first = firstUnreadOf(threads.value[pk])
+      if (!first) return
+      firstUnreadId.value = first
+      markThreadRead(pk).catch(() => {})
+    })
+  }
 
   return {
     threads, unreadTotal, activePubkey, activeThread, firstUnreadId, activeContact, outbox, lastIncomingDM, peerCompat,

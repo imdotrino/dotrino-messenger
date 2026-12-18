@@ -154,7 +154,8 @@ const sendPickedFile = async (file) => {
 }
 
 /** @param {ThreadEntry} item */
-const isInline = (item) => INLINE_IMAGE.test(item.file?.mime || '')
+// Un archivo incompleto no se pinta ni se reproduce: sale como archivo, con el aviso.
+const isInline = (item) => !item.file?.of && INLINE_IMAGE.test(item.file?.mime || '')
 /**
  * El tamaño de una foto en la burbuja, sacado del ancho y alto que trae el mensaje: la caja existe
  * antes de que la foto se lea del almacén y no cambia al aparecer (si cambiara, empujaría el scroll).
@@ -170,7 +171,7 @@ const photoBox = (item) => {
 /** Una foto que todavía se está leyendo del almacén y de la que ya se sabe el tamaño. @param {ThreadEntry} item */
 const photoComing = (item) => isInline(item) && !threads.files[item.id] && !!photoBox(item) && threads.readingFiles === threads.activePubkey
 /** @param {ThreadEntry} item @returns {'audio'|'video'|null} */
-const mediaKind = (item) => INLINE_AUDIO.test(item.file?.mime || '') ? 'audio' : INLINE_VIDEO.test(item.file?.mime || '') ? 'video' : null
+const mediaKind = (item) => item.file?.of ? null : INLINE_AUDIO.test(item.file?.mime || '') ? 'audio' : INLINE_VIDEO.test(item.file?.mime || '') ? 'video' : null
 
 // Las URL de los audios y vídeos de esta conversación, una por mensaje; se liberan al cambiar
 // de conversación y al salir.
@@ -286,6 +287,16 @@ watch(() => threads.activePubkey, (pk) => {
   // Los audios y vídeos cambian de alto al cargar: se vuelve a colocar con ellos ya puestos.
   threads.loadFiles(pk).then(() => { if (threads.activePubkey === pk) scrollToStart() }).catch(() => {})
 }, { immediate: true })
+
+// AL VOLVER A LA APP la barra «Nuevos» se pone delante de lo que llegó sin mirar: la ventana la
+// incluye y el scroll va a ella, como al abrir.
+watch(() => threads.firstUnreadId, (id) => {
+  if (!id || !threads.activePubkey) return
+  const all = threads.activeThread
+  const at = all.findIndex((m) => m.id === id)
+  if (at >= 0) shown.value = Math.max(shown.value, all.length - at + 5)
+  scrollToStart()
+})
 
 // Los separadores de día son texto visible: siguen el idioma de la app.
 /** @param {number} ts */
@@ -426,6 +437,12 @@ const grouped = computed(() => {
                   <span class="file-meta">
                     <span class="file-name" data-testid="msg-file-name">{{ item.file.name }}</span>
                     <span class="file-size">{{ humanSize(item.file.size || 0) }}</span>
+                    <span v-if="item.file.of" class="file-warn" data-testid="msg-file-incomplete">
+                      {{ t.conv.fileIncomplete.replace('{got}', humanSize(item.file.size || 0)).replace('{of}', humanSize(item.file.of)) }}
+                    </span>
+                    <span v-else-if="!threads.files[item.id] && threads.readingFiles !== threads.activePubkey" class="file-warn" data-testid="msg-file-missing">
+                      {{ t.conv.fileMissing }}
+                    </span>
                   </span>
                   <button
                     type="button" class="file-dl" data-testid="msg-file-share"
@@ -623,6 +640,7 @@ const grouped = computed(() => {
   letter-spacing: 0.05em;
 }
 
+.file-warn { display: block; font-size: 12px; font-weight: 600; }
 .new-sep {
   display: flex; align-items: center; gap: 10px;
   margin: 16px 0 8px;
