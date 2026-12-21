@@ -207,6 +207,28 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(n, 1, "still one entry")
     }
 
+    /// 📎 (dueño, 2026-12-21): a file I attach reaches my other device whole, with its caption; one over the limit is refused.
+    func testAFileIAttachReachesMyOtherDevice() async throws {
+        let net = Net(), tabKeys = SoftKeys(), pcKeys = SoftKeys()
+        let record = recordOf((tabKeys, "Tablet"), (pcKeys, "PC de casa"))
+        let dir = { FileManager.default.temporaryDirectory.appendingPathComponent("media-" + UUID().uuidString) }
+        let tab = await Person(net, "Tab", keys: tabKeys, acta: record, media: dir())
+        let pc = await Person(net, "PC", keys: pcKeys, acta: record, media: dir())
+        let photo = Data((0..<9000).map { UInt8($0 % 251) })
+        try await tab.engine.sendFile(pc.pubkey, name: "foto.jpg", mime: "image/jpeg", bytes: photo, caption: "mira")
+        let mine = await tab.engine.thread(pc.pubkey)
+        let id = try XCTUnwrap(mine.first?["id"]?.string)
+        XCTAssertNotNil(tab.engine.mediaFile(id, name: "foto.jpg"), "kept on this device")
+        await until("my PC has it") { pc.engine.mediaFile(id, name: "foto.jpg") != nil }
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(pc.engine.mediaFile(id, name: "foto.jpg"))), photo)
+        let got = await pc.engine.thread(tab.pubkey)
+        XCTAssertEqual(got.first?["text"]?.string, "mira")
+        do {
+            try await tab.engine.sendFile(pc.pubkey, name: "big.bin", mime: "application/octet-stream", bytes: Data(count: MessengerEngine.fileGiveMaxBytes + 1))
+            XCTFail("a file over the limit went")
+        } catch let e as MessengerEngine.EngineError { XCTAssertEqual(e.code, "file-too-big") }
+    }
+
     func testWhatIsAlreadyHereIsNotDownloadedAgain() async throws {
         let net = Net(), phoneKeys = SoftKeys(), pcKeys = SoftKeys()
         let record = recordOf((phoneKeys, "Teléfono"), (pcKeys, "PC de casa"))

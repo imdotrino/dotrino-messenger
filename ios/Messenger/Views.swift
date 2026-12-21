@@ -4,6 +4,7 @@ import AVKit
 import PhotosUI
 import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The app: the nickname the first time; then the contacts (requests on top) and, from there,
 /// a conversation. SwiftUI, no WebView (CONVENCIONES §16.2).
@@ -248,6 +249,10 @@ struct ConversationView: View {
     @State private var previewing: URL?
     /// A file being saved to Files («Descargar»).
     @State private var exporting: URL?
+    /// 📎 (dueño, 2026-12-21: «que al messenger se pueda adjuntar contenido»): from Photos or from Files.
+    @State private var pickingPhoto: PhotosPickerItem?
+    @State private var importing = false
+    @State private var sendingFile = false
     /// The scroll already went to the «New» separator once: from then on it follows the last message.
     @State private var placed = false
     /// THE WINDOW (dueño, 2026-12-08: «solo debe mostrar unos 30 mensajes y los otros aparecen si
@@ -349,6 +354,14 @@ struct ConversationView: View {
                 }.padding(.horizontal, 16).padding(.vertical, 6).background(Palette.card2).accessibilityIdentifier("reply-bar")
             }
             HStack(spacing: 8) {
+                Menu {
+                    PhotosPicker(selection: $pickingPhoto, matching: .any(of: [.images, .videos])) { Label(t("native.attachMedia"), systemImage: "photo.on.rectangle") }
+                    Button { importing = true } label: { Label(t("native.attachFiles"), systemImage: "folder") }
+                } label: {
+                    Image(systemName: sendingFile ? "hourglass" : "paperclip").font(.title3).foregroundColor(Palette.text).frame(width: 40, height: 46)
+                }
+                .accessibilityLabel(t("conv.attach")).accessibilityIdentifier("attach-file")
+                .disabled(!canWrite || sendingFile).opacity(canWrite ? 1 : 0.4)
                 TextField(t("conv.placeholder"), text: $draft, axis: .vertical).lineLimit(1...5).padding(12)
                     .background(RoundedRectangle(cornerRadius: 24).stroke(Palette.line2)).accessibilityIdentifier("composer-input")
                     .disabled(!canWrite)
@@ -361,6 +374,26 @@ struct ConversationView: View {
             }.padding(12).background(Palette.card)
         }
         .task(id: m.messages.count) { canWrite = await m.canWrite(pk) }
+        .onChange(of: pickingPhoto) { item in
+            guard let item else { return }
+            pickingPhoto = nil
+            Task {
+                guard let data = try? await item.loadTransferable(type: Data.self) else { error = t("native.fileUnreadable"); return }
+                let type = item.supportedContentTypes.first
+                let ext = type?.preferredFilenameExtension ?? "bin"
+                let kind = type?.conforms(to: .movie) == true ? "video" : "foto"
+                await sendPicked(name: "\(kind)-\(Int(Date().timeIntervalSince1970)).\(ext)", mime: type?.preferredMIMEType ?? "application/octet-stream", data: data)
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
+            guard case .success(let url) = result else { return }
+            Task {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url) else { error = t("native.fileUnreadable"); return }
+                await sendPicked(name: url.lastPathComponent, mime: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream", data: data)
+            }
+        }
         .sheet(isPresented: $rateOpen) { RateSheet(m: m, pk: pk, name: c?.name ?? "") }
         .fullScreenCover(isPresented: Binding(get: { playing != nil }, set: { if !$0 { playing = nil } })) {
             if let u = playing { MediaPlayer(url: u) { playing = nil } }
@@ -371,6 +404,20 @@ struct ConversationView: View {
         .sheet(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } })) {
             if let u = exporting { SaveToFiles(url: u) }
         }
+    }
+
+    /// The file goes as is, with what is typed as its caption (like the PWA's 📎).
+    private func sendPicked(name: String, mime: String, data: Data) async {
+        let max = MessengerEngine.fileGiveMaxBytes
+        if data.count > max {
+            error = t("native.fileTooBig", ["size": ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file), "limit": ByteCountFormatter.string(fromByteCount: Int64(max), countStyle: .file)])
+            return
+        }
+        let caption = draft, re = replyTo?.id
+        sendingFile = true
+        defer { sendingFile = false }
+        do { try await m.sendFile(name: name, mime: mime, bytes: data, caption: caption, re: re); draft = ""; replyTo = nil; error = nil }
+        catch { self.error = t("native.fileFailed", ["reason": "\(error)"]) }
     }
 
     /// A file that arrived. Audio and video the system player opens: ▶, full screen. An image: its

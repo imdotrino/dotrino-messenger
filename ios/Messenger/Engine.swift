@@ -433,6 +433,44 @@ actor MessengerEngine {
         await copyToOwn(pubkey, copy)
     }
 
+    /// MANDAR UN ARCHIVO (dueño, 2026-12-21: «que al messenger se pueda adjuntar contenido»), like the
+    /// PWA's `sendFile`: the file goes AS IS, with what is typed as its caption. It is kept on this
+    /// device first (the chat shows it, and `giveFile` can give it later); the outbox keeps only the
+    /// message id and reads the bytes again on each try. Up to `fileGiveMaxBytes`: the transport carries
+    /// up to 25 MB live, and a bigger one would not fit in memory as base64 on a phone.
+    func sendFile(_ pubkey: String, name: String, mime: String, bytes: Data, caption: String = "", re: String? = nil) async throws {
+        if bytes.isEmpty { throw EngineError(description: "the file is empty", code: "file-empty") }
+        if bytes.count > Self.fileGiveMaxBytes { throw EngineError(description: "the file is \(bytes.count) bytes: up to \(Self.fileGiveMaxBytes) go", code: "file-too-big") }
+        if await ownDevice(pubkey) == nil {
+            guard (try? peers.get(pubkey))?["isContact"]?.bool == true else { throw EngineError(description: "not a contact", code: "not-contact") }
+            if await friends.recipientsOf(pubkey).isEmpty { throw EngineError(description: "no device of this account is known yet", code: "no-devices") }
+        }
+        let id = UUID().uuidString.lowercased(), ts = nowMs()
+        guard let media = keepFile(id, Self.wireFile(name, mime, bytes)) else { throw EngineError(description: "this device has no place for files", code: "no-media-dir") }
+        let t = Self.sanitizeMessage(caption)
+        var entry: [String: JSON] = ["id": .string(id), "dir": "out", "text": .string(t), "ts": .int(ts), "pending": true, "media": media]
+        var item: [String: JSON] = ["pubkey": .string(pubkey), "entryId": .string(id), "text": .string(t), "ts": .int(ts), "file": true]
+        var copy: [String: JSON] = ["mid": .string(id), "text": .string(t), "ts": .int(ts)]
+        if let re { entry["re"] = .string(re); item["re"] = .string(re); copy["re"] = .string(re) }
+        threads.put(pubkey, .object(entry))
+        onChange()
+        _ = await deliver(.object(item))
+        guard let file = fileOf(pubkey, id) else { return }
+        copy["file"] = file
+        await copyToOwn(pubkey, copy)
+    }
+
+    private static func wireFile(_ name: String, _ mime: String, _ bytes: Data) -> JSON {
+        ["name": .string(name), "mime": .string(mime), "size": .int(Int64(bytes.count)), "data": .string(bytes.base64EncodedString())]
+    }
+
+    /// The file of my message `id` in `pubkey`'s chat as it travels, read again from this device.
+    private func fileOf(_ pubkey: String, _ id: String) -> JSON? {
+        guard let e = threads.list(pubkey).first(where: { $0["id"]?.string == id }), let md = e["media"],
+              let name = md["name"]?.string, let url = mediaFile(id, name: name), let bytes = try? Data(contentsOf: url) else { return nil }
+        return Self.wireFile(name, md["mime"]?.string ?? "application/octet-stream", bytes)
+    }
+
     /// A COPY TO MY OTHER DEVICES of what I send a friend (dueño, 2026-12-05: «un mensaje mío no me
     /// llegó a mí mismo en otro dispositivo»): sealed to each device of the record, without ringing;
     /// live if it is connected, else in the 24 h queue. The other one puts it in the chat as mine
@@ -452,8 +490,16 @@ actor MessengerEngine {
 
     private func deliver(_ item: JSON) async -> Bool {
         guard let pk = item["pubkey"]?.string, let id = item["entryId"]?.string else { return false }
+        // A file is read again from this device on each try: the outbox does not keep the bytes. One
+        // that is no longer here cannot go, and retrying would not bring it back: it is said and dropped.
+        var file: JSON? = nil
+        if item["file"]?.bool == true {
+            guard let f = fileOf(pk, id) else { print("[messenger] the file of \(id) is no longer on this device: not sent"); return false }
+            file = f
+        }
         do {
             var dm: [String: JSON] = ["type": "DM", "text": item["text"]!, "ts": item["ts"]!, "mid": .string(id)]
+            if let file { dm["file"] = file }
             if let re = item["re"]?.string { dm["re"] = .string(re) }
             if let chat = chatOf(pk) { dm["chat"] = chat }
             try await sendToContact(pk, .object(dm))

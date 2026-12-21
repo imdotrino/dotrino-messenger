@@ -372,6 +372,7 @@ final class AppModel: ObservableObject {
 
     /// `re`: the message it answers («Responder»).
     func send(_ text: String, re: String? = nil) async throws { guard let pk = open else { return }; try await engine?.sendDM(pk, text, re: re) }
+    func sendFile(name: String, mime: String, bytes: Data, caption: String, re: String? = nil) async throws { guard let pk = open else { return }; try await engine?.sendFile(pk, name: name, mime: mime, bytes: bytes, caption: caption, re: re) }
     func canWrite(_ pk: String) async -> Bool { await engine?.canWrite(pk) ?? false }
     func isPinned(_ pk: String) -> Bool { engine?.isPinned(pk) ?? false }
     func accept(_ pk: String) async { await engine?.acceptRequest(pk) }

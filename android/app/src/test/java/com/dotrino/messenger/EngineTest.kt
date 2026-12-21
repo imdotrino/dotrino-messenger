@@ -242,6 +242,42 @@ class EngineTest {
         assertEquals("still one entry", 1, tab.engine.thread(pc.pubkey).size)
     }
 
+    /** 📎: a file I attach reaches my contact whole, with its caption, and a copy goes to my other device. */
+    @Test fun aFileIAttachReachesMyContactAndMyOtherDevice() = runBlocking {
+        val net = Net(); val tabKeys = SoftKeys(); val phoneKeys = SoftKeys()
+        val record = recordOf(tabKeys to "Tablet", phoneKeys to "Teléfono")
+        val tab = Person(net, "Tab", tabKeys, record, media = java.nio.file.Files.createTempDirectory("tab").toFile())
+        val phone = Person(net, "Tel", phoneKeys, record, media = java.nio.file.Files.createTempDirectory("tel").toFile())
+        val ana = Person(net, "Ana", media = java.nio.file.Files.createTempDirectory("ana").toFile())
+        until("ana has a code") { ana.engine.pairingCode != null }
+        tab.engine.friends.requestByCode(ana.engine.pairingCode!!, "Ana")
+        until("ana gets the request") { ana.engine.requests().any { it.dir == "in" } }
+        ana.engine.acceptRequest(ana.engine.requests().first { it.dir == "in" }.pubkey)
+        until("they are contacts") { ana.people().isNotEmpty() && tab.people().isNotEmpty() }
+        val anaPk = tab.people().single()["publickey"]!!.jsonPrimitive.content
+        val photo = ByteArray(9000) { (it % 251).toByte() }
+        tab.engine.sendFile(anaPk, "foto.jpg", "image/jpeg", photo, "mira")
+        val mine = tab.engine.thread(anaPk).single()
+        org.junit.Assert.assertNotNull("kept on this device", tab.engine.mediaFile(mine["id"]!!.jsonPrimitive.content))
+        until("ana has it") { ana.people().isNotEmpty() && ana.engine.thread(ana.people().single()["publickey"]!!.jsonPrimitive.content).isNotEmpty() }
+        val got = ana.engine.thread(ana.people().single()["publickey"]!!.jsonPrimitive.content).single()
+        assertEquals("mira", got["text"]!!.jsonPrimitive.content)
+        val id = got["id"]!!.jsonPrimitive.content
+        until("its bytes are kept") { ana.engine.mediaFile(id) != null }
+        assertTrue(ana.engine.mediaFile(id)!!.readBytes().contentEquals(photo))
+        // My phone gets the copy (it keeps it only for a contact of its book, which here it lacks: in
+        // the app the book travels by the backup).
+        until("my phone gets the copy") { phone.phone.got.contains("DM_COPY") }
+    }
+
+    /** One over the limit is refused before anything is kept or sent. */
+    @Test fun aFileOverTheLimitIsRefused() = runBlocking {
+        val net = Net()
+        val tab = Person(net, "Tab", media = java.nio.file.Files.createTempDirectory("tab").toFile())
+        val err = runCatching { tab.engine.sendFile("x", "big.bin", "application/octet-stream", ByteArray((MessengerEngine.FILE_GIVE_MAX_BYTES + 1).toInt())) }.exceptionOrNull()
+        assertEquals("file-too-big", (err as MessengerEngine.EngineError).code)
+    }
+
     /** A contact asks only for what is in its own chat: another chat's file is not given. */
     @Test fun aContactIsNotGivenAFileFromAnotherChat() = runBlocking {
         val net = Net(); val tabKeys = SoftKeys(); val pcKeys = SoftKeys()

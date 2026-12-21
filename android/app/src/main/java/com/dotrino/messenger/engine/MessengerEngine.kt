@@ -493,6 +493,43 @@ class MessengerEngine(
     }
 
     /**
+     * MANDAR UN ARCHIVO (dueño, 2026-12-21: «que al messenger se pueda adjuntar contenido»), like the
+     * PWA's `sendFile`: the file goes AS IS, with what is typed as its caption ([caption]). It is kept
+     * on this device first (the chat shows it, and [giveFile] can give it later); the outbox keeps only
+     * the message id and reads the bytes again on each try. Up to [FILE_GIVE_MAX_BYTES]: the transport
+     * carries up to 25 MB live, and a bigger one would not fit in memory as base64 on a phone.
+     */
+    suspend fun sendFile(pubkey: String, name: String, mime: String, bytes: ByteArray, caption: String = "", re: String? = null): Unit = withContext(engine) {
+        if (bytes.isEmpty()) throw EngineError("the file is empty", "file-empty")
+        if (bytes.size > FILE_GIVE_MAX_BYTES) throw EngineError("the file is ${bytes.size} bytes: up to $FILE_GIVE_MAX_BYTES go", "file-too-big")
+        if (ownDevice(pubkey) == null) {
+            if (peers.get(pubkey)?.let { (it["isContact"] as? JsonPrimitive)?.content == "true" } != true) throw EngineError("not a contact", "not-contact")
+            if (friends.recipientsOf(pubkey).isEmpty()) throw EngineError("no device of this account is known yet", "no-devices")
+        }
+        val id = UUID.randomUUID().toString()
+        val media = keepFile(id, wireFile(name, mime, bytes)) ?: throw EngineError("this device has no place for files", "no-media-dir")
+        val t = sanitizeMessage(caption)
+        val ts = now()
+        threads.put(pubkey, buildJsonObject { put("id", id); put("dir", "out"); put("text", t); put("ts", ts); put("pending", true); put("media", media); re?.let { put("re", it) } })
+        changed()
+        deliver(buildJsonObject { put("pubkey", pubkey); put("entryId", id); put("text", t); put("ts", ts); put("file", true); re?.let { put("re", it) } })
+        val file = fileOf(pubkey, id) ?: return@withContext
+        copyToOwn(pubkey, buildJsonObject { put("mid", id); put("text", t); put("ts", ts); put("file", file); re?.let { put("re", it) } })
+    }
+
+    private fun wireFile(name: String, mime: String, bytes: ByteArray) = buildJsonObject {
+        put("name", name); put("mime", mime); put("size", bytes.size); put("data", java.util.Base64.getEncoder().encodeToString(bytes))
+    }
+
+    /** The file of my message [id] in [pubkey]'s chat as it travels, read again from this device. */
+    private fun fileOf(pubkey: String, id: String): JsonObject? {
+        val entry = threads.list(pubkey).firstOrNull { str(it, "id") == id } ?: return null
+        val media = entry["media"] as? JsonObject ?: return null
+        val f = mediaFile(id) ?: return null
+        return wireFile(str(media, "name") ?: "archivo", str(media, "mime") ?: "application/octet-stream", f.readBytes())
+    }
+
+    /**
      * A COPY TO MY OTHER DEVICES of what I send a friend (dueño, 2026-12-05: «un mensaje mío no me
      * llegó a mí mismo en otro dispositivo»): sealed to each device of the record, without ringing;
      * live if it is connected, else in the 24 h queue. The other one puts it in the chat as mine
@@ -512,8 +549,12 @@ class MessengerEngine(
 
     private suspend fun deliver(item: JsonObject): Boolean {
         val pubkey = str(item, "pubkey")!!; val id = str(item, "entryId")!!
+        // A file is read again from this device on each try: the outbox does not keep the bytes. One
+        // that is no longer here cannot go, and retrying would not bring it back: it is said and dropped.
+        val file = if ((item["file"] as? JsonPrimitive)?.content == "true") fileOf(pubkey, id) else null
+        if ((item["file"] as? JsonPrimitive)?.content == "true" && file == null) { onWarn("the file of $id is no longer on this device: not sent", null); return false }
         return try {
-            sendToContact(pubkey, buildJsonObject { put("type", "DM"); put("text", str(item, "text")!!); put("ts", long(item, "ts")!!); put("mid", id); str(item, "re")?.let { put("re", it) }; chatOf(pubkey)?.let { put("chat", it) } })
+            sendToContact(pubkey, buildJsonObject { put("type", "DM"); put("text", str(item, "text")!!); put("ts", long(item, "ts")!!); put("mid", id); file?.let { put("file", it) }; str(item, "re")?.let { put("re", it) }; chatOf(pubkey)?.let { put("chat", it) } })
             update(pubkey, id) { it + ("pending" to JsonPrimitive(false)) }
             true
         } catch (e: Exception) {

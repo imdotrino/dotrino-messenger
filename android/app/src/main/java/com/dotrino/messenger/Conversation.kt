@@ -285,6 +285,31 @@ class Conversation(
                 a.launch { runCatching { e.sendDM(pk, text, re) }.onFailure { a.toast(t("native.sealFailed", "reason" to (it.message ?: ""))) } }
             }
         }
+        // 📎 (dueño, 2026-12-21: «que al messenger se pueda adjuntar contenido»), like the PWA: the file
+        // goes as is, with what is typed as its caption.
+        val attach = a.label("📎", 20f, a.col(R.color.m_text)).apply {
+            gravity = Gravity.CENTER; tag = "attach-file"; contentDescription = t("conv.attach")
+            setOnClickListener {
+                a.pickFile { f ->
+                    val max = MessengerEngine.FILE_GIVE_MAX_BYTES
+                    if (f.size != null && f.size > max) {
+                        a.toast(t("native.fileTooBig", "size" to humanSize(f.size), "limit" to humanSize(max))); return@pickFile
+                    }
+                    val caption = input.text.toString()
+                    val re = place.replyTo
+                    isEnabled = false; alpha = 0.4f
+                    a.launch {
+                        val bytes = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { a.contentResolver.openInputStream(f.uri)?.use { it.readBytes() } } }.getOrNull()
+                        if (bytes == null) a.toast(t("native.fileUnreadable"))
+                        else if (bytes.size > max) a.toast(t("native.fileTooBig", "size" to humanSize(bytes.size.toLong()), "limit" to humanSize(max)))
+                        else runCatching { e.sendFile(pk, f.name, f.mime, bytes, caption, re) }
+                            .onSuccess { input.setText(""); showReply(null) }
+                            .onFailure { a.toast(t("native.fileFailed", "reason" to (it.message ?: ""))) }
+                        isEnabled = true; alpha = 1f
+                    }
+                }
+            }
+        }
         // An account with no known device (Dotrino before it writes): nobody to send to. The
         // composer is there, off, with the reason.
         val noDevices = a.label(t("conv.noDevices"), 13f, a.col(R.color.m_muted)).apply {
@@ -293,6 +318,7 @@ class Conversation(
         showCanWrite = { can ->
             if (input.isEnabled != can) input.isEnabled = can
             send.isEnabled = can; send.alpha = if (can) 1f else 0.4f
+            attach.isEnabled = can; attach.alpha = if (can) 1f else 0.4f
             noDevices.visibility = if (can) View.GONE else View.VISIBLE
         }
         root.addView(noDevices)
@@ -300,6 +326,7 @@ class Conversation(
         root.addView(LinearLayout(a).apply {
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(a.col(R.color.m_card)); setPadding(a.px(12), a.px(8), a.px(12), a.px(8))
+            addView(attach, LinearLayout.LayoutParams(a.px(40), a.px(46)).apply { rightMargin = a.px(4) })
             addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(send, LinearLayout.LayoutParams(a.px(46), a.px(46)).apply { leftMargin = a.px(8) })
         })

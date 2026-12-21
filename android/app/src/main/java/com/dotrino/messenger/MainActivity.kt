@@ -56,6 +56,7 @@ class MainActivity : Activity() {
         private const val REQ_NOTIF = 12
         private const val REQ_PHOTO = 13
         private const val REQ_BLUETOOTH = 14
+        private const val REQ_FILE = 15
         private val BLUETOOTH = arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE)
         /**
          * `#to=<key>&nick=…&card=…`: the feedback email's link so Dotrino can answer. The key and the
@@ -545,9 +546,41 @@ class MainActivity : Activity() {
 
     private fun onScanned(text: String) { addSheet?.scanned(text) }
 
+    /** A file chosen to send: name, mime and where to read it. */
+    class Picked(val uri: android.net.Uri, val name: String, val mime: String, val size: Long?)
+
+    private var onFile: ((Picked) -> Unit)? = null
+
+    /**
+     * ADJUNTAR (dueño, 2026-12-21: «que al messenger se pueda adjuntar contenido»): the system's file
+     * picker, any kind of file (photos, videos, documents), like the PWA's 📎.
+     */
+    fun pickFile(done: (Picked) -> Unit) {
+        onFile = done
+        @Suppress("DEPRECATION")
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }, REQ_FILE)
+    }
+
+    private fun picked(uri: android.net.Uri): Picked {
+        var name: String? = null; var size: Long? = null
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                name = c.getString(0)
+                if (!c.isNull(1)) size = c.getLong(1)
+            }
+        }
+        return Picked(uri, name ?: uri.lastPathSegment ?: "archivo", contentResolver.getType(uri) ?: "application/octet-stream", size)
+    }
+
     @Deprecated("Activity without AndroidX")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_FILE) {
+            val done = onFile; onFile = null
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null && done != null) done(picked(uri))
+            return
+        }
         if (requestCode != REQ_PHOTO || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return
