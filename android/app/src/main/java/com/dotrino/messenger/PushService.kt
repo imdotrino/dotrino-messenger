@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import com.dotrino.sdk.RingWait
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
@@ -33,26 +34,14 @@ class PushService : FirebaseMessagingService() {
 
         /** What the ring waits for the queue (FCM gives a high-priority message about 20 s). */
         const val FETCH_MS = 15_000L
-        /** Even when already online, it waits this long: the queue can still be on its way. */
-        const val MIN_WAIT_MS = 3_000L
-
         private fun save(ctx: Context, t: String) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, t).apply()
     }
 
-    /**
-     * True when a message (or a request) arrived and announced itself; false when the queue
-     * SETTLED and nothing of this app came (the ring was for something it does not show: a vault
-     * notice that named no app). It waits for the queue to settle; not settling is the caller's timeout.
-     */
-    private suspend fun fetch(account: String?): Boolean {
+    /** Wakes the engine of [account] and waits for what the ring was for ([RingWait]). [rangAt]: when the proxy rang. */
+    private suspend fun fetch(account: String?, rangAt: Long): RingWait.Result {
         val e = Messenger.boot(this, account)
-        val before = e.received
-        val start = System.currentTimeMillis()
-        while (true) {
-            val settled = Messenger.session?.status?.state == "online" && e.everOnline && !e.fetching && e.arriving.isEmpty()
-            if (settled && (e.received > before || System.currentTimeMillis() - start >= MIN_WAIT_MS)) return e.received > before
-            kotlinx.coroutines.delay(200)
-        }
+        val s = Messenger.session ?: return RingWait.Result.UNKNOWN
+        return RingWait(RingWait.SessionLink(s, e.arrivals) { e.quiet }).await(rangAt)
     }
 
     override fun onNewToken(token: String) { save(this, token); Messenger.session?.setPushToken(token) }
@@ -79,10 +68,11 @@ class PushService : FirebaseMessagingService() {
         // null = the queue could not be read in time (or failed): only then the empty notice, so
         // that something that may be waiting is not lost. Settled with nothing for this app = no
         // notice at all (dueño, 2026-12-11: «recibí notificación… al abrir no hay nada»).
-        val got: Boolean? = try { kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(FETCH_MS) { fetch(target?.takeIf { !it.current }?.id) } } }
+        val rangAt = m.data["ts"]?.toLongOrNull() ?: System.currentTimeMillis()
+        val got: RingWait.Result? = try { kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(FETCH_MS) { fetch(target?.takeIf { !it.current }?.id, rangAt) } } }
             catch (e: Exception) { android.util.Log.w("messenger", "ring: could not fetch the queue", e); null }
-        if (got == true) return
-        if (got == false) { android.util.Log.i("messenger", "ring: the queue settled with nothing for the messenger — no notice"); return }
+        android.util.Log.i("messenger", "ring: ${got ?: "not in time"}")
+        if (got == RingWait.Result.SHOWN || got == RingWait.Result.NOTHING) return
         // A FILE STILL COMING DOWN (dueño, 2026-12-15: «no tengo ningún indicio de esa notificación»):
         // the notice says who is sending it. If Android stops the app now, the proxy keeps the message
         // until it is acknowledged (websocket-proxy ≥ 1.16.0) and opening the app brings it again.

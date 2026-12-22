@@ -130,8 +130,8 @@ class MessengerEngine(
      */
     var onProgress: () -> Unit = {}
     var onNotice: (Notice) -> Unit = {}
-    /** How many new messages and requests have arrived since this engine started: the ring waits for it to move. */
-    @Volatile var received: Int = 0; private set
+    /** What arrives and how far it got: the ring waits on it ([com.dotrino.sdk.RingWait]). */
+    val arrivals = com.dotrino.sdk.Arrivals(now)
     var onWarn: (String, Throwable?) -> Unit = { _, _ -> }
 
     private fun changed() = runCatching { onChange() }
@@ -140,7 +140,7 @@ class MessengerEngine(
         // What the messenger does when the friends say something.
         friends.onChange = { changed() }
         friends.onWarn = { w, t -> onWarn(w, t) }
-        friends.onRequest = { r -> received++; onNotice(Notice("request", "request-${r.pubkey}", r.pubkey, r.nickname.ifEmpty { r.pubkey.take(8) }, "", r.vouched)) }
+        friends.onRequest = { r -> arrivals.announce(); onNotice(Notice("request", "request-${r.pubkey}", r.pubkey, r.nickname.ifEmpty { r.pubkey.take(8) }, "", r.vouched)) }
         friends.onFriend = { scope.launch { flushOutbox() } }
         friends.isVouched = { pk -> isVouched(pk) }
         // A contact kept by a device key moved to its account: its thread goes with it.
@@ -338,6 +338,11 @@ class MessengerEngine(
     /** Online at least once: the next «connecting» is a reconnection. */
     @Volatile var everOnline: Boolean = false; private set
     var onSync: () -> Unit = {}
+    /**
+     * Online and nothing more is coming, as far as arriving goes. What came may still be on its way
+     * to its chat: that is [arrivals].
+     */
+    val quiet: Boolean get() = everOnline && !fetching && arriving.values.none { !it.failed || it.retrying }
     private var quietJob: kotlinx.coroutines.Job? = null
     @Synchronized private fun settleSoon() {
         quietJob?.cancel()
@@ -349,7 +354,10 @@ class MessengerEngine(
     }
 
     fun start() {
-        offs += transport.onMessage { m -> if (fetching) settleSoon(); scope.launch { runCatching { handle(m) }.onFailure { onWarn("handling a message", it) } } }
+        offs += transport.onMessage { m ->
+            arrivals.track(scope, onError = { onWarn("handling a message", it); str(m.payload, "type") == "DM" }) { handle(m) }
+            if (fetching) settleSoon()
+        }
         offs += transport.onIncoming { a -> stopFetching(); scope.launch { runCatching { onArriving(a) }.onFailure { onWarn("a message on its way", it) } } }
         offs += transport.onOnline { everOnline = true; fetching = true; runCatching { onSync() }; settleSoon(); scope.launch { whenOnline() } }
         offs += transport.onPeerGone { t -> scope.launch { friends.markOffline(t); greeted.remove(t); changed() } }
@@ -820,7 +828,7 @@ class MessengerEngine(
                 put("rx", now())
             })
             if (file != null) landed(pk)
-            received++
+            arrivals.announce()
             changed()
             if (active != pk) onNotice(Notice("message", mid, pk, nickname, clean.ifEmpty { str(media, "name") ?: "" }))
         } else if (file != null) { keepLateFile(pk, mid, file); landed(pk) }

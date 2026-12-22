@@ -44,8 +44,8 @@ android {
         applicationId = "com.dotrino.messenger"
         minSdk = 31
         targetSdk = 36
-        versionCode = 51
-        versionName = "0.31.0"
+        versionCode = 52
+        versionName = "0.31.1"
     }
 
     // La MISMA llave que la app de identidad (Play App Signing «misma llave que otra app»): su

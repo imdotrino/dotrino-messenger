@@ -43,7 +43,7 @@ class Notify(private val ctx: Context) {
                 .setContentTitle(title).setContentText(text)
                 .setStyle(Notification.BigTextStyle().bigText(text)).setSubText(Messenger.otherAccount)
                 .setAutoCancel(true).setContentIntent(pi).build())
-        }.onSuccess { DotrinoRing.play(ctx) }
+        }.onSuccess { DotrinoRing.play(ctx) }.onFailure { android.util.Log.w("messenger", "could not show a notice", it) }
     }
 
     fun clear(pubkey: String) = nm.cancel(pubkey.hashCode())

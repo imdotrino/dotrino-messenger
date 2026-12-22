@@ -418,7 +418,7 @@ test('un archivo que no es foto llega con su nombre y se descarga igual', async 
 })
 
 /**
- * EL TOPE SE DICE: con el contacto desconectado, un archivo de más de 768 KB no se queda en el
+ * EL TOPE SE DICE: con el contacto desconectado, un archivo de más de 8 MB no se queda en el
  * proxio. Se avisa al intentarlo y la burbuja dice que espera un camino directo.
  */
 test('un archivo grande para alguien desconectado avisa del tope y espera', async () => {
@@ -440,7 +440,7 @@ test('un archivo grande para alguien desconectado avisa del tope y espera', asyn
     await expect(beto.page.getByTestId('route')).toHaveAttribute('data-route', 'offline', { timeout: WAIT })
 
     await beto.page.getByTestId('file-input').setInputFiles({ name: 'video.mp4', mimeType: 'video/mp4', buffer: Buffer.alloc(9 * 1024 * 1024, 7) })
-    await expect(beto.page.getByTestId('file-notice')).toContainText('764 KB', { timeout: WAIT })
+    await expect(beto.page.getByTestId('file-notice')).toContainText('8.1 MB', { timeout: WAIT })
     await expect(beto.page.getByTestId('msg-out').getByTestId('msg-waits')).toHaveAttribute('data-waits', 'direct', { timeout: WAIT })
   } finally {
     await ana.context.close().catch(() => {})

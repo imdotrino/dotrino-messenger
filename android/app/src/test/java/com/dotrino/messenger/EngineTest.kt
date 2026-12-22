@@ -113,11 +113,11 @@ class EngineTest {
         }
     }
 
-    private class Person(net: Net, name: String, keys: SoftKeys = SoftKeys(), acta: JsonObject? = null, pinned: String = MessengerEngine.DOTRINO_ACCOUNT, media: java.io.File? = null, stallMs: Long = 300_000, quietMs: Long = MessengerEngine.QUIET_MS, processingMs: Long = MessengerEngine.PROCESSING_MS, resendWaitMs: Long = 120_000, failedShowMs: Long = 600_000) {
+    private class Person(net: Net, name: String, keys: SoftKeys = SoftKeys(), acta: JsonObject? = null, pinned: String = MessengerEngine.DOTRINO_ACCOUNT, media: java.io.File? = null, stallMs: Long = 300_000, quietMs: Long = MessengerEngine.QUIET_MS, processingMs: Long = MessengerEngine.PROCESSING_MS, resendWaitMs: Long = 120_000, failedShowMs: Long = 600_000, book: PeerBook.Storage = PeerBook.MemoryStorage()) {
         val phone = net.Phone(name, keys, acta)
         val kv: Kv = MemoryKv()
         val threads = MemoryThreads()
-        val peers = PeerBook(PeerBook.MemoryStorage(), phone.profile)
+        val peers = PeerBook(book, phone.profile)
         val engine = MessengerEngine(phone, phone.profile, peers, threads, kv, "0.3.0", pinnedAccount = pinned, mediaDir = media, arrivingStallMs = stallMs, quietMs = quietMs, processingMs = processingMs, resendWaitMs = resendWaitMs, failedShowMs = failedShowMs).also { it.nickname = name; it.start() }
         /** The contacts, without the fixed one (Dotrino). */
         suspend fun people() = engine.contacts().filterNot { engine.isPinned(it["publickey"]!!.jsonPrimitive.content) }
@@ -604,6 +604,35 @@ class EngineTest {
         assertTrue(phone.engine.fetching)
         phone.phone.arriving.forEach { it(SealedSession.Arriving(null, pcKeys.publickey, pcKeys.encPub, "q1", 1, 3, false, false)) }
         assertFalse("a file arriving ends it", phone.engine.fetching)
+    }
+
+    /**
+     * EL TIMBRE SE COMÍA LA NOTIFICACIÓN (dueño, 2026-12-22): «no viene nada más» no es «ya está en su
+     * chat». A phone just woken takes seconds to read the book from the identity app; the message has
+     * to count as pending until it announced itself and its receipt went back.
+     */
+    @Test fun aMessageOfMyPcCountsAsPendingUntilItIsAnnouncedAndAcknowledged() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val slow = object : PeerBook.Storage {
+            private val inner = PeerBook.MemoryStorage()
+            override suspend fun load(): String? { delay(150); return inner.load() }
+            override suspend fun save(text: String) = inner.save(text)
+        }
+        val phone = Person(net, "Tel", phoneKeys, recordOf(phoneKeys to "Teléfono", pcKeys to "PC de casa"), quietMs = 100, book = slow)
+        val pc = net.Phone("PC", pcKeys)
+        phone.phone.online.forEach { it() }
+        pc.raw(phone.phone, buildJsonObject { put("type", "DM"); put("mid", "m1"); put("text", "listo"); put("ts", 1L) })
+        until("nothing more is coming") { phone.engine.quiet }
+        assertEquals("but this one is not in its chat yet", 1, phone.engine.arrivals.busy)
+        assertTrue(phone.notices.isEmpty())
+        until("done with it") { phone.engine.arrivals.busy == 0 }
+        assertEquals(listOf("listo"), phone.notices.map { it.text })
+        assertEquals(1, phone.engine.arrivals.announced)
+        assertTrue("the receipt went back", pc.got.contains("DM_ACK"))
+        // Its resend is acknowledged again and announced no more.
+        pc.raw(phone.phone, buildJsonObject { put("type", "DM"); put("mid", "m1"); put("text", "listo"); put("ts", 1L) })
+        until("the resend too") { pc.got.count { it == "DM_ACK" } == 2 }
+        assertEquals(1, phone.notices.size)
     }
 
     @Test fun aContactIsTheirAccountAndEveryDeviceGetsTheMessage() = runBlocking {
