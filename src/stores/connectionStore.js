@@ -180,7 +180,14 @@ export const useConnectionStore = defineStore('connection', () => {
     // también te entrega los mensajes dirigidos a tu maestra M (todos tus dispositivos =
     // una sola identidad). Sin pairing, cert=null e identify se comporta igual que hoy.
     let cert = null
-    try { cert = (await id.getVaultCert?.())?.cert || null } catch (_) {}
+    // El acta solo va si trae su credencial de ruta (`route`, sin nombres): con ella el pilar manda
+    // la ruta en vez del papel. Un acta sin ruta viajaría ENTERA y legible, así que no se pasa.
+    let acta = null
+    try {
+      const paper = await id.getVaultCert?.()
+      cert = paper?.cert || null
+      acta = paper?.acta?.route ? paper.acta : null
+    } catch (_) {}
     // El sobre lo arma el pilar (`identifyAs`), que le pone el destinatario.
     // EL TRANSPORTE DEL PERFIL (docs/transporte-del-perfil.md de proxy-client): el TURN y el buzón
     // salen del cajón `transport` de la bóveda, por el iframe. Sin permiso o sin configurar, el
@@ -192,7 +199,7 @@ export const useConnectionStore = defineStore('connection', () => {
     awaitingIdentify = true
     let result
     try {
-      result = await wsProxyClient.identifyAs({ publickey, sign: (d) => id.signData(d), cert })
+      result = await wsProxyClient.identifyAs({ publickey, sign: (d) => id.signData(d), cert, acta })
     } catch (e) {
       stopFetching()
       connectFailed.value = true
