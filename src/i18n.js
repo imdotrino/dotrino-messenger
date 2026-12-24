@@ -262,6 +262,10 @@ export const messages = {
       pushBody: 'Abre el messenger para leerlos.',
       pushArriving: '{name} te está enviando un archivo',
       pushArrivingBody: 'Abre el messenger para terminar de recibirlo.',
+      pushMissing: 'Mensaje nuevo. Falta descargarlo.',
+      pushRequest: 'Tienes una solicitud de contacto',
+      waiting: 'Hay un mensaje nuevo que falta descargar. Aparece aquí en cuanto llegue.',
+      waitingShort: 'Falta descargar un mensaje',
     },
   },
 
@@ -479,6 +483,10 @@ export const messages = {
       pushBody: 'Open the messenger to read them.',
       pushArriving: '{name} is sending you a file',
       pushArrivingBody: 'Open the messenger to finish receiving it.',
+      pushMissing: 'New message. Not downloaded yet.',
+      pushRequest: 'You have a contact request',
+      waiting: 'There is a new message still to download. It shows here as soon as it arrives.',
+      waitingShort: 'A message still to download',
     },
   },
 }

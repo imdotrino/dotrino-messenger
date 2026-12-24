@@ -172,7 +172,11 @@
   "native.pushTitle": "Tienes mensajes nuevos",
   "native.pushBody": "Abre el messenger para leerlos.",
   "native.pushArriving": "{name} te está enviando un archivo",
-  "native.pushArrivingBody": "Abre el messenger para terminar de recibirlo."
+  "native.pushArrivingBody": "Abre el messenger para terminar de recibirlo.",
+  "native.pushMissing": "Mensaje nuevo. Falta descargarlo.",
+  "native.pushRequest": "Tienes una solicitud de contacto",
+  "native.waiting": "Hay un mensaje nuevo que falta descargar. Aparece aquí en cuanto llegue.",
+  "native.waitingShort": "Falta descargar un mensaje"
  },
  "en": {
   "boot.loading": "Loading…",
@@ -347,6 +351,10 @@
   "native.pushTitle": "You have new messages",
   "native.pushBody": "Open the messenger to read them.",
   "native.pushArriving": "{name} is sending you a file",
-  "native.pushArrivingBody": "Open the messenger to finish receiving it."
+  "native.pushArrivingBody": "Open the messenger to finish receiving it.",
+  "native.pushMissing": "New message. Not downloaded yet.",
+  "native.pushRequest": "You have a contact request",
+  "native.waiting": "There is a new message still to download. It shows here as soon as it arrives.",
+  "native.waitingShort": "A message still to download"
  }
 }

@@ -110,8 +110,11 @@ class MainActivity : Activity() {
         codeIn(intent)?.let { pendingCode = it; if (engine?.hasNickname == true) openAdd(it) }
         peerFrom(intent.data?.fragment)?.let { pendingPeer = it; if (engine?.hasNickname == true) openAdd(null, peer = it) }
         if (otherAccount(intent)) return
-        intent.getStringExtra(Notify.EXTRA_CONTACT)?.let { openConversation(it) }
+        if (engine != null && engine === Messenger.engine) fromNotice(intent) else boot()
     }
+
+    /** The notice's chat, at its message. */
+    private fun fromNotice(i: Intent) { i.getStringExtra(Notify.EXTRA_CONTACT)?.let { openConversation(it, i.getStringExtra(Notify.EXTRA_MESSAGE)) } }
 
     /**
      * The notice tapped is of another account than the one running: the messenger starts again with
@@ -128,7 +131,10 @@ class MainActivity : Activity() {
     private fun codeIn(i: Intent?): String? = i?.data?.fragment?.let { f -> Regex("add=([^&]+)").find(f)?.groupValues?.get(1)?.let(Friends::codeFromText) }
 
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("open", open) }
-    override fun onResume() { super.onResume(); resumed = true; engine?.active = open; if (engine == null) boot() else { startBluetooth(); readOpenChat() } }
+    override fun onResume() { super.onResume(); resumed = true; engine?.active = open; if (engine == null || engine !== Messenger.engine) boot() else { startBluetooth(); readOpenChat() } }
+    // While away, a ring may have given the process to another account ([Messenger.giveTo]): [boot] then starts it again with this one.
+    override fun onStart() { super.onStart(); Messenger.onScreen = true }
+    override fun onStop() { Messenger.onScreen = false; super.onStop() }
 
     /**
      * BACK TO THE APP WITH A CHAT OPEN (dueño, 2026-12-18: «¿qué pasa con el indicador de mensajes
@@ -190,6 +196,7 @@ class MainActivity : Activity() {
                     return@launch
                 }
                 val e = Messenger.boot(this@MainActivity, wanted)
+                if (engine !== e) conversation = null
                 engine = e
                 e.active = if (resumed) open else null
                 e.onChange = { rerenderSoon() }
@@ -207,7 +214,7 @@ class MainActivity : Activity() {
                 }
                 render()
                 startBluetooth()
-                intent.getStringExtra(Notify.EXTRA_CONTACT)?.let { openConversation(it) }
+                fromNotice(intent)
                 pendingCode?.let { if (e.hasNickname) openAdd(it) }
                 pendingPeer?.let { if (e.hasNickname) openAdd(null, peer = it) }
             } catch (e: Messenger.BootError) {
@@ -452,6 +459,8 @@ class MainActivity : Activity() {
                     addView(android.widget.ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleSmall).apply { isIndeterminate = true }, LinearLayout.LayoutParams(px(14), px(14)).apply { rightMargin = px(6) })
                     addView(label(arrivingText(coming, long = false), 14f, col(R.color.m_accent), bold = true).apply { isSingleLine = true })
                 })
+                // A ring said there is one and it is not here yet.
+                else if (e.waitingFor(pk).isNotEmpty()) add(label(t("native.waitingShort"), 14f, col(R.color.m_accent), bold = true).apply { isSingleLine = true; tag = "contact-waiting" })
                 else add(label(last?.let { l -> str(l, "text").ifEmpty { (l["media"] as? JsonObject)?.let { "📎 " + str(it, "name") } ?: "" } } ?: if (own) t("list.ownDevice") else t("list.noMessages"), 14f, col(R.color.m_muted)).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END })
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(LinearLayout(this@MainActivity).apply {
@@ -471,10 +480,11 @@ class MainActivity : Activity() {
     private var firstUnread: String? = null
     private val convPlace = Conversation.Place()
 
-    fun openConversation(pk: String) {
+    fun openConversation(pk: String, message: String? = null) {
         // Noted BEFORE marking it read: the conversation starts there (owner, 2026-12-04).
         val th = engine?.thread(pk).orEmpty()
-        firstUnread = engine?.firstUnread(pk)
+        // With everything read, the notice's message is still the one pointed at.
+        firstUnread = engine?.firstUnread(pk) ?: message?.takeIf { id -> th.any { str(it, "id") == id } }
         convPlace.pk = null; conversation = null
         open = pk
         engine?.active = if (resumed) pk else null

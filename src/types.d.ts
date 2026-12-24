@@ -96,11 +96,13 @@ export interface RatingQueryPayload { type: 'RATING_QUERY', queryId?: unknown, s
 export interface RatingReplyPayload { type: 'RATING_REPLY', queryId?: unknown, subject?: unknown, mine?: SignedRating | null, endorsements?: unknown }
 /** Lo que mandé a un amigo desde otro aparato mío: entra en su chat como mío. */
 export interface DmCopyPayload { type: 'DM_COPY', to?: unknown, mid?: unknown, text?: unknown, ts?: unknown, file?: unknown, re?: unknown, chat?: unknown }
+/** Lo que leí en otro aparato mío: `to` es el hilo e `ids` sus mensajes. */
+export interface DmReadPayload { type: 'DM_READ', to?: unknown, ids?: unknown }
 /** Pedir el archivo de un mensaje a otro aparato (o al contacto de ese chat), y su respuesta. */
 export interface FileAskPayload { type: 'FILE_ASK'; id: string }
 export interface FileGivePayload { type: 'FILE_GIVE'; id: string; file: unknown }
 
-export type WirePayload = HelloPayload | DmPayload | DmAckPayload | DmCopyPayload | RatingQueryPayload | RatingReplyPayload | FileAskPayload | FileGivePayload
+export type WirePayload = HelloPayload | DmPayload | DmAckPayload | DmCopyPayload | DmReadPayload |RatingQueryPayload | RatingReplyPayload | FileAskPayload | FileGivePayload
 
 /** Lo que el pilar del transporte dice de un mensaje entrante. */
 export interface IncomingMeta {

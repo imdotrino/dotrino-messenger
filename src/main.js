@@ -72,9 +72,17 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', (ev) => {
     const type = ev.data?.type
     if (type !== 'cc-push-ring' && type !== 'cc-push-click') return
+    // Con puerto: el service worker pregunta qué enseñar y espera la respuesta.
+    const port = type === 'cc-push-ring' ? ev.ports[0] : null
+    const generic = (/** @type {unknown} */ e) => { console.warn('[cc-messenger] ring notice:', /** @type {Error} */ (e)?.message || e); port?.postMessage({}) }
     // ¿Es de esta cuenta? Si es de otra de este navegador, se dice; su cola no se baja desde aquí.
     noteRingFor(type === 'cc-push-ring' ? ev.data.payload?.account : ev.data.account)
       .then(async (other) => {
+        // La marca de otra cuenta no se puede abrir con esta: aviso genérico.
+        if (port) {
+          if (other) port.postMessage({})
+          else import('./services/ringNotice.js').then((n) => n.ringNotice(ev.data.payload.sealed)).then((a) => port.postMessage(a), generic)
+        }
         if (other || type !== 'cc-push-ring') return
         const m = await import('./stores/connectionStore.js')
         await m.useConnectionStore().identifyWithVault()
