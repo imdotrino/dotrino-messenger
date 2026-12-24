@@ -11,6 +11,7 @@ import com.dotrino.sdk.IdentitySealing
 import com.dotrino.sdk.PeerBook
 import com.dotrino.sdk.Profile
 import com.dotrino.sdk.ProxyConnection
+import com.dotrino.sdk.RingFlow
 import com.dotrino.sdk.SealedSession
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -58,8 +59,9 @@ class EngineTest {
 
     /** The proxy, in memory: tokens, pubkeys, announced keys, codes. Everything sealed for real. */
     private class Net {
-        val byToken = HashMap<String, Phone>()
-        val codes = HashMap<String, String>()
+        val byToken = java.util.concurrent.ConcurrentHashMap<String, Phone>()
+        // Each person asks for a code from its own coroutine: a plain map lost entries («bad code»).
+        val codes = java.util.concurrent.ConcurrentHashMap<String, String>()
         var codeTtl = 60_000L
         var codeCalls = 0
         inner class Phone(val name: String, val keys: SoftKeys = SoftKeys(), acta: JsonObject? = null) : FriendsTransport {
@@ -190,6 +192,73 @@ class EngineTest {
         until("my tablet has it in ana's chat, as mine") { tablet.engine.thread(ana).any { it["text"]!!.jsonPrimitive.content == "soy yo" && it["dir"]!!.jsonPrimitive.content == "out" } }
         assertEquals("the chat keeps its name", "Ana", tablet.engine.chatTitle(ana))
         until("delivered") { phone.engine.thread(ana).last()["pending"]?.jsonPrimitive?.content == "false" }
+    }
+
+    private fun dm(mid: String, chat: JsonObject? = null) = buildJsonObject { put("type", "DM"); put("mid", mid); put("text", "hola"); put("ts", 5L); chat?.let { put("chat", it) } }
+    private fun Person.read(chat: String, id: String) = engine.thread(chat).single { it["id"]!!.jsonPrimitive.content == id }["_read"]?.jsonPrimitive?.content == "true"
+
+    /** The ring said a message is coming (dueño, 2026-12-24): the chat says so, even one never seen before, and that goes by itself. */
+    @Test fun aChatSaysAMessageIsMissingUntilItLands() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val agentKeys = SoftKeys()
+        val record = recordOf(phoneKeys to "Teléfono", agentKeys to "whatsapp")
+        val phone = Person(net, "Tel", phoneKeys, record); val agent = Person(net, "WA", agentKeys, record)
+        val ana = agent.pubkey + "#wa:1"
+        assertTrue(phone.engine.chats().isEmpty())
+        phone.engine.marks.expect(ana, "m1")
+        assertEquals(listOf("m1"), phone.engine.waitingFor(ana))
+        assertEquals("the chat shows although nothing is in it", ana, phone.engine.chats().single()["publickey"]!!.jsonPrimitive.content)
+        assertEquals(RingFlow.State.MISSING, MessengerEngine.stateOf(phone.threads, phone.engine.marks, ana, "m1"))
+        agent.engine.friends.sendOwn(phone.pubkey, dm("m1", buildJsonObject { put("id", "wa:1"); put("title", "Ana") }))
+        until("it lands") { phone.engine.thread(ana).isNotEmpty() }
+        assertTrue("nothing missing any more", phone.engine.waitingFor(ana).isEmpty())
+        assertEquals(RingFlow.State.UNREAD, MessengerEngine.stateOf(phone.threads, phone.engine.marks, ana, "m1"))
+        // One that came by the backup, without passing through here, is not missing either.
+        phone.engine.marks.expect(ana, "m2")
+        phone.threads.put(ana, buildJsonObject { put("id", "m2"); put("dir", "in"); put("text", "otra"); put("ts", 6L) })
+        assertTrue(phone.engine.waitingFor(ana).isEmpty())
+    }
+
+    /** Read on the tablet: the phone marks it read and its notice can go (dueño, 2026-12-24). */
+    @Test fun whatIsReadOnOneDeviceIsReadOnTheOther() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val tabletKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val record = recordOf(phoneKeys to "Teléfono", tabletKeys to "Tablet", pcKeys to "PC de casa")
+        val phone = Person(net, "Tel", phoneKeys, record); val tablet = Person(net, "Tab", tabletKeys, record); val pc = Person(net, "PC", pcKeys, record)
+        val swept = java.util.concurrent.atomic.AtomicInteger(0); phone.engine.onRead = { swept.incrementAndGet() }
+        for (to in listOf(phone, tablet)) pc.engine.friends.sendOwn(to.pubkey, dm("m1"))
+        until("both have it") { phone.engine.unread(pc.pubkey) == 1 && tablet.engine.unread(pc.pubkey) == 1 }
+        tablet.engine.markRead(pc.pubkey)
+        until("read on the phone too") { phone.read(pc.pubkey, "m1") }
+        until("and its notices are looked at") { swept.get() > 0 }
+        assertEquals(RingFlow.State.READ, MessengerEngine.stateOf(phone.threads, phone.engine.marks, pc.pubkey, "m1"))
+        // Read there before it came down here: the notice of its ring goes, and it lands without another.
+        phone.engine.marks.expect(pc.pubkey, "m2")
+        pc.engine.friends.sendOwn(tablet.pubkey, dm("m2"))
+        until("the tablet has it") { tablet.engine.unread(pc.pubkey) == 1 }
+        tablet.engine.markRead(pc.pubkey)
+        until("nothing missing on the phone") { phone.engine.waitingFor(pc.pubkey).isEmpty() }
+        val before = phone.notices.size
+        pc.engine.friends.sendOwn(phone.pubkey, dm("m2"))
+        until("it lands, read") { phone.engine.thread(pc.pubkey).size == 2 }
+        assertTrue(phone.read(pc.pubkey, "m2")); assertEquals("without a notice", before, phone.notices.size)
+    }
+
+    /** Only my devices say what I read. */
+    @Test fun aContactCannotMarkMyMessagesAsRead() = runBlocking {
+        val net = Net(); val tabKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val record = recordOf(tabKeys to "Tablet", pcKeys to "PC de casa")
+        val tab = Person(net, "Tab", tabKeys, record); val pc = Person(net, "PC", pcKeys, record)
+        val ana = Person(net, "Ana")
+        until("ana has a code") { ana.engine.pairingCode != null }
+        tab.engine.friends.requestByCode(ana.engine.pairingCode!!, "Ana")
+        until("ana gets the request") { ana.engine.requests().any { it.dir == "in" } }
+        ana.engine.acceptRequest(ana.engine.requests().first { it.dir == "in" }.pubkey)
+        until("they are contacts") { ana.people().isNotEmpty() && tab.people().isNotEmpty() }
+        pc.engine.friends.sendOwn(tab.pubkey, dm("m1"))
+        until("the tablet has it") { tab.engine.unread(pc.pubkey) == 1 }
+        ana.engine.friends.send(ana.people().single()["publickey"]!!.jsonPrimitive.content, buildJsonObject { put("type", "DM_READ"); put("to", pc.pubkey); put("ids", buildJsonArray { add(JsonPrimitive("m1")) }) })
+        until("it got there") { tab.phone.got.contains("DM_READ") }
+        delay(300)
+        assertEquals(1, tab.engine.unread(pc.pubkey))
     }
 
     @Test fun aFileWhoseMessageCameFirstByTheBackupIsStillKept() = runBlocking {

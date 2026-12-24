@@ -148,7 +148,8 @@ class Conversation(
         val list = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(a.px(12), a.px(12), a.px(12), a.px(12)) }
         val thread = e.thread(pk)
         byId = thread.associateBy { str(it, "id") }
-        if (thread.isEmpty()) {
+        val waiting = e.waitingFor(pk).isNotEmpty()
+        if (thread.isEmpty() && !waiting) {
             list.add(a.label(t("conv.emptyBig"), 18f, bold = true).apply { gravity = Gravity.CENTER }, top = 40)
             list.add(a.label(t("conv.emptySmall"), 15f, a.col(R.color.m_muted)).apply { gravity = Gravity.CENTER }, top = 6)
         }
@@ -195,6 +196,15 @@ class Conversation(
                 val over = arriving.failed && !arriving.retrying
                 if (!over) addView(android.widget.ProgressBar(a, null, android.R.attr.progressBarStyleSmall).apply { isIndeterminate = true }, LinearLayout.LayoutParams(a.px(16), a.px(16)).apply { rightMargin = a.px(8) })
                 addView(a.label(arrivingLabel(arriving), 14f, a.col(if (over) R.color.m_text else R.color.m_muted)).apply { if (!over) setTypeface(typeface, android.graphics.Typeface.ITALIC); arrivingText = this })
+            })
+        }, top = 6)
+        // The ring said there is a message here and it has not come down: said, until it lands.
+        if (waiting && arriving == null) list.add(LinearLayout(a).apply {
+            gravity = Gravity.START; tag = "msg-waiting"
+            addView(a.label(t("native.waiting"), 14f, a.col(R.color.m_muted)).apply {
+                background = rounded(a.col(R.color.m_card), a.px(18), 0, 0)
+                setPadding(a.px(14), a.px(10), a.px(14), a.px(10))
+                setTypeface(typeface, android.graphics.Typeface.ITALIC)
             })
         }, top = 6)
         val scroll = ScrollView(a).apply { addView(list); isFillViewport = true }

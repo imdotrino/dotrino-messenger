@@ -133,6 +133,7 @@ function mergeThreads (local, remote) {
  *                                            `chat` ({ id, title }): the person who writes through one of MY
  *                                            devices (the WhatsApp agent); it gets its own thread
  *   DM_ACK          { id }
+ *   DM_READ         { to, ids }   solo entre mis aparatos: lo leído en uno queda leído en todos
  *   RATING_QUERY    { queryId, subject }
  *   RATING_REPLY    { queryId, subject, mine, endorsements }
  *
@@ -329,11 +330,34 @@ export const useThreadsStore = defineStore('threads', () => {
     if (!unread.length) return
     for (const e of unread) e._read = true
     saveLocalCache(threads.value)
+    tellRead(pubkey, unread.map(e => e.id))
     const store = await getStore()
     if (!store) return
     for (const e of unread) {
       try { await store.appendMessage(pubkey, e) } catch (_) { /* se reintenta al releer */ }
     }
+  }
+
+  /**
+   * LEÍDO AQUÍ, LEÍDO EN MIS OTROS APARATOS (dueño, 2026-12-24: avisos fantasma). El respaldo de la
+   * bóveda compara id y fecha, y leer no cambia ninguno: el teléfono dejaba puesto el aviso de algo ya
+   * leído en el PC. Se le dice a cada aparato del acta (`DM_READ`), sin timbrar.
+   * @param {string} pubkey el hilo
+   * @param {string[]} ids
+   */
+  const tellRead = (pubkey, ids) => {
+    for (const d of ownDevices.value) {
+      friends.sendOwn(d.pub, { type: 'DM_READ', to: pubkey, ids: ids.slice(-200) }, { quiet: true })
+        .catch((e) => console.warn('[messenger] could not tell my device what was read:', d.label || d.pub.slice(0, 8), asError(e).message))
+    }
+  }
+
+  /** Lo que leí en otro aparato mío: aquí también queda leído. @param {{ to?: unknown, ids?: unknown }} payload */
+  const handleRead = async (payload) => {
+    if (typeof payload.to !== 'string' || !Array.isArray(payload.ids)) return
+    const ids = new Set(payload.ids.slice(-200))
+    const seen = (threads.value[payload.to] || []).filter(e => e.dir === 'in' && !e._read && ids.has(e.id))
+    for (const e of seen) await updateEntry(payload.to, e.id, { _read: true })
   }
 
   /** @param {string|null} pubkey */
@@ -721,6 +745,7 @@ export const useThreadsStore = defineStore('threads', () => {
       }
       if (payload.type === 'DM_ACK') return handleAck(payload)
       if (payload.type === 'DM_COPY') return handleCopy(payload)
+      if (payload.type === 'DM_READ') return handleRead(payload)
       // Un aparato mío pide un archivo que no tiene: de cualquier chat mío.
       const own = who.own
       if (payload.type === 'FILE_ASK') return giveFile(payload.id, Object.keys(threads.value), (p) => friends.sendOwn(own.pub, p, { quiet: true }))

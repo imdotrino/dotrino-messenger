@@ -7,6 +7,8 @@ import com.dotrino.sdk.Kv
 import com.dotrino.sdk.PeerBook
 import com.dotrino.sdk.Profile
 import com.dotrino.sdk.Reputation
+import com.dotrino.sdk.RingFlow
+import com.dotrino.sdk.RingLedger
 import com.dotrino.sdk.SealedSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +80,8 @@ class MessengerEngine(
         /** Cuántos mensajes en partes ya terminados se recuerdan, para que un aviso tardío no los reviva. */
         const val ARRIVING_DONE_MAX = 256
         const val QUIET_MS = 2_000L
+        /** Of what another device of mine read and this one does not have, how many are remembered. */
+        const val READ_AHEAD = 20
         const val PROCESSING_MS = 60_000L
 
         /**
@@ -87,6 +91,17 @@ class MessengerEngine(
          * key of the PROFILE: any of its devices writes, recognised by a card signed by this key.
          */
         const val DOTRINO_ACCOUNT = "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"McyhKieRw_Jcl3TY9EvLovL-ALzGoWqMOrfnFjT7XpA\",\"y\":\"V7tfpDWN37tPnhXnIFUlMaTepcTzzxPWTj_72PkpKPw\",\"crv\":\"P-256\"}"
+        /** Has [id] landed in [chat], and is it read? Without an engine: a ring asks for an account that may not be running. */
+        fun stateOf(threads: Threads, marks: RingLedger, chat: String, id: String): RingFlow.State {
+            fun JsonObject.value(k: String) = (this[k] as? JsonPrimitive)?.content
+            val e = threads.list(chat).firstOrNull { it.value("id") == id }
+            return when {
+                // Not in the chat and nothing to wait for: read on another device of mine, or deleted here.
+                e == null -> if (marks.hasArrived(chat, id)) RingFlow.State.READ else RingFlow.State.MISSING
+                e.value("dir") != "in" || e.value("_read") == "true" -> RingFlow.State.READ
+                else -> RingFlow.State.UNREAD
+            }
+        }
         /** `sanitizeNickname` of the PWA: trimmed, without the characters that make it ambiguous. */
         fun sanitizeNickname(s: String?): String = (s ?: "").trim().replace(Regex("[<>\"'`]"), "")
         /** `sanitizeMessage` of the PWA: trimmed and at most 1000 characters; nothing escaped. */
@@ -103,7 +118,7 @@ class MessengerEngine(
     private val engine = Dispatchers.IO.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + engine)
     private val greeted = HashSet<String>()                  // tokens already greeted back
-    private val outbox = mutableListOf<JsonObject>()         // { pubkey, entryId, text, ts }
+    private val outbox = java.util.Collections.synchronizedList(mutableListOf<JsonObject>())   // { pubkey, entryId, text, ts }
     private val offs = mutableListOf<() -> Unit>()
 
     /**
@@ -131,8 +146,22 @@ class MessengerEngine(
     var onProgress: () -> Unit = {}
     var onNotice: (Notice) -> Unit = {}
     /** What arrives and how far it got: the ring waits on it ([com.dotrino.sdk.RingWait]). */
-    val arrivals = com.dotrino.sdk.Arrivals(now)
+    val arrivals = com.dotrino.sdk.Arrivals()
     var onWarn: (String, Throwable?) -> Unit = { _, _ -> }
+
+    /** What the rings said and the chat does not have yet ([com.dotrino.sdk.RingMark]). */
+    val marks = RingLedger(kv, now)
+    /** Something stopped being pending (read here or on another device, a request answered): its notice may go. */
+    var onRead: () -> Unit = {}
+    /** Nothing half sent nor coming down: the process can be given to another account. */
+    val idle: Boolean get() = synchronized(outbox) { outbox.isEmpty() } && arriving.values.none { !it.failed || it.retrying }
+
+    /** A ring said there is a message for [pubkey] that is not in its thread: the chat says so until it lands, by whatever road. */
+    fun waitingFor(pubkey: String): List<String> {
+        val ids = marks.waiting(pubkey).ifEmpty { return emptyList() }
+        val here = threads.list(pubkey).mapNotNull { str(it, "id") }.toSet()
+        return ids.filter { it !in here }
+    }
 
     private fun changed() = runCatching { onChange() }
 
@@ -355,7 +384,8 @@ class MessengerEngine(
 
     fun start() {
         offs += transport.onMessage { m ->
-            arrivals.track(scope, onError = { onWarn("handling a message", it); str(m.payload, "type") == "DM" }) { handle(m) }
+            // The proxy keeps it until it is in its chat: if Android stops the app halfway, it hands it over again.
+            arrivals.track(scope, onError = { onWarn("handling a message", it); str(m.payload, "type") == "DM" }, ack = m.ack) { handle(m) }
             if (fetching) settleSoon()
         }
         offs += transport.onIncoming { a -> stopFetching(); scope.launch { runCatching { onArriving(a) }.onFailure { onWarn("a message on its way", it) } } }
@@ -440,10 +470,10 @@ class MessengerEngine(
     suspend fun refreshPairingCode() = friends.refreshCode()
 
     /** Accept a request: now we are contacts on both sides. No message enters any chat. */
-    suspend fun acceptRequest(pubkey: String) = friends.accept(pubkey)
+    suspend fun acceptRequest(pubkey: String) { friends.accept(pubkey); runCatching { onRead() } }
 
     /** Dismiss an incoming request, or cancel one I sent. The other side is not told. */
-    suspend fun dismissRequest(pubkey: String, dir: String) = friends.dismiss(pubkey, dir)
+    suspend fun dismissRequest(pubkey: String, dir: String) { friends.dismiss(pubkey, dir); runCatching { onRead() } }
 
     // ---------- my other devices (the record's) ----------
 
@@ -462,7 +492,8 @@ class MessengerEngine(
      * says whose it is (`chat: { id, title }`). The thread's key is `<device key>#<chat id>`, the same
      * as in the PWA (src/utils/chat.js): the history travels between them in the backup.
      */
-    suspend fun chats(): List<JsonObject> = threads.threads().filter { chatIdOf(it) != null && threads.list(it).isNotEmpty() && ownDevice(it) != null }
+    suspend fun chats(): List<JsonObject> = (threads.threads().filter { threads.list(it).isNotEmpty() } + marks.waitingChats().filter { waitingFor(it).isNotEmpty() }).distinct()
+        .filter { chatIdOf(it) != null && ownDevice(it) != null }
         .map { buildJsonObject { put("publickey", it); put("nickname", chatTitle(it)) } }
 
     /** The title of a chat: the one of the last message that brought it. */
@@ -586,10 +617,42 @@ class MessengerEngine(
 
     /** Marks what I received from [pubkey] as read. */
     suspend fun markRead(pubkey: String): Unit = withContext(engine) {
-        for (e in threads.list(pubkey)) if (str(e, "dir") == "in" && (e["_read"] as? JsonPrimitive)?.content != "true") {
-            threads.put(pubkey, JsonObject(e + ("_read" to JsonPrimitive(true))))
-        }
+        val ids = readIn(pubkey) { true }
         changed()
+        if (ids.isEmpty()) return@withContext
+        runCatching { onRead() }
+        tellRead(pubkey, ids)
+    }
+
+    /** Marks as read what [which] picks among the received messages of [pubkey]; their ids. */
+    private fun readIn(pubkey: String, which: (String) -> Boolean): List<String> = threads.list(pubkey).mapNotNull { e ->
+        val id = str(e, "id") ?: return@mapNotNull null
+        if (str(e, "dir") != "in" || (e["_read"] as? JsonPrimitive)?.content == "true" || !which(id)) return@mapNotNull null
+        threads.put(pubkey, JsonObject(e + ("_read" to JsonPrimitive(true))))
+        id
+    }
+
+    /**
+     * READ HERE, READ ON MY OTHER DEVICES (dueño, 2026-12-24: ghost notices). The vault backup compares
+     * id and date, and reading changes neither: a phone kept the notice of what was already read on the
+     * PC. Each device of the record is told (`DM_READ`), without ringing.
+     */
+    private suspend fun tellRead(pubkey: String, ids: List<String>) {
+        val msg = buildJsonObject { put("type", "DM_READ"); put("to", pubkey); put("ids", JsonArray(ids.takeLast(200).map { JsonPrimitive(it) })) }
+        for (d in runCatching { friends.ownDevices() }.getOrElse { onWarn("could not read my devices", it); emptyList() })
+            runCatching { friends.sendOwn(d.pub, msg, true) }.onFailure { onWarn("could not tell ${d.label ?: d.pub.take(8)} what was read", it) }
+    }
+
+    /** What I read on another device of mine: read here too. */
+    private fun onReadElsewhere(m: SealedSession.Message) {
+        val to = str(m.payload, "to") ?: return
+        val ids = (m.payload["ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.takeLast(200).toSet()
+        val here = threads.list(to).mapNotNull { str(it, "id") }.toSet()
+        // Read there before it came down here: nothing is missing, and when it lands it is born read.
+        for (id in ids.filter { it !in here }.takeLast(READ_AHEAD)) { marks.expect(to, id); marks.arrived(to, id) }
+        readIn(to) { it in ids }
+        changed()
+        runCatching { onRead() }
     }
 
     /** Say hello to a contact: presence (token, nickname, card). Queued quietly if offline. */
@@ -625,6 +688,7 @@ class MessengerEngine(
                 }
                 "DM_ACK" -> onAck(m)
                 "DM_COPY" -> onCopy(m)
+                "DM_READ" -> onReadElsewhere(m)
                 // My device asks for a file it does not have: from any chat of mine.
                 FILE_ASK -> str(m.payload, "id")?.let { id -> giveFile(id, threads.threads()) { friends.sendOwn(own.pub, it, true) } }
                 FILE_GIVE -> takeFile(m, threads.threads())
@@ -641,8 +705,7 @@ class MessengerEngine(
             FILE_ASK -> str(m.payload, "id")?.let { id -> val pk = str(c, "publickey")!!; giveFile(id, listOf(pk)) { sendToContact(pk, it, quiet = true) } }
             FILE_GIVE -> takeFile(m, listOf(str(c, "publickey")!!))
             "RATING_QUERY" -> onRatingQuery(m, c)
-            "RATING_REPLY" -> onRatingReply(m)
-        }
+            "RATING_REPLY" -> onRatingReply(m)        }
     }
 
     private suspend fun onHello(m: SealedSession.Message, who: Friends.Who) {
@@ -815,6 +878,7 @@ class MessengerEngine(
         val from = (m.payload["ctx"] as? JsonObject)?.let { str(it, "title") }?.replace(Regex("[\\u0000-\\u001f\\u007f]"), "")?.trim()?.take(80)?.ifEmpty { null }
         // The same message can arrive twice (offline queue + live): once is enough.
         if (threads.list(pk).none { str(it, "id") == mid }) {
+            val read = active == pk || marks.hasArrived(pk, mid)   // on screen, or read already on another device of mine
             val media = keepFile(mid, file)
             if (clean.isEmpty() && media == null) return
             threads.put(pk, buildJsonObject {
@@ -824,13 +888,14 @@ class MessengerEngine(
                 re?.let { put("re", it) }
                 from?.let { put("from", it) }
                 chat?.let { put("chat", it) }
-                if (active == pk) put("_read", true)
+                if (read) put("_read", true)
                 put("rx", now())
             })
             if (file != null) landed(pk)
             arrivals.announce()
+            marks.arrived(pk, mid)
             changed()
-            if (active != pk) onNotice(Notice("message", mid, pk, nickname, clean.ifEmpty { str(media, "name") ?: "" }))
+            if (!read) onNotice(Notice("message", mid, pk, nickname, clean.ifEmpty { str(media, "name") ?: "" }))
         } else if (file != null) { keepLateFile(pk, mid, file); landed(pk) }
         m.fromToken?.let { markOnline(pk, it) }
         runCatching { sendToContact(pk, buildJsonObject { put("type", "DM_ACK"); put("id", mid) }, quiet = true) }.onFailure { onWarn("ack", it) }
